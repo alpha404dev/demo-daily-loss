@@ -261,3 +261,18 @@ def test_drill_two_bot_processes_overlap_during_a_restart(record):
     run_round(cash(9_900, at(0, 9, 5)), old_gate, ex, [BUY])
     assert json.loads(record.read_text())["stopped"] is True
     assert buys_after(ex, at(0, 9, 1)) == []
+
+
+def test_drill_resume_from_a_real_second_process_waits_for_the_lock(record):
+    """Cross-process check of the record lock: a real `python -m tradebot.resume` waits while the bot holds it."""
+    import subprocess
+    import sys
+
+    store = JsonFileStateStore(record)
+    with store.locked():
+        proc = subprocess.Popen([sys.executable, "-m", "tradebot.resume", str(record)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(1.0)
+        assert proc.poll() is None  # still waiting for the bot to finish with the record
+    out, _ = proc.communicate(timeout=10)
+    assert proc.returncode == 0 and "已" in out

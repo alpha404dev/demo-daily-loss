@@ -24,7 +24,7 @@ BREAKS = [
     ("R2", "上限設成 2.99%（差一點就停）", R, 'Decimal("0.03")', 'Decimal("0.0299")', ["R2"]),
     ("R3", "剛好 3% 不算（>= 改成 >）", R, "baseline - value >= DAILY_LOSS_LIMIT", "baseline - value > DAILY_LOSS_LIMIT", ["R3"]),
     ("R4", "完全不觸發停止", R, "if data_ok and not new.stopped and reached:", "if False and data_ok and not new.stopped and reached:", ["R4"]),
-    ("R5", "帳面虧損不算（只算現金）", R, "            total += q * p\n", "", ["R5"]),
+    ("R5", "帳面虧損不算（只算現金）", R, "                total += q * p\n", "", ["R5"]),
     ("R6", "停止後連賣出也擋", R, "if order.side is Side.SELL or blocked_because is None:", "if blocked_because is None:", ["R6"]),
     ("R7", "停止後不再擋買", R, "        if was_stopped:\n            return STOPPED\n", "", ["R7"]),
     ("R8", "價格回到 3% 以內就自動恢復", R, "        newly_stopped = False\n",
@@ -42,7 +42,7 @@ BREAKS = [
     ("R15", "重開機後忘記停止狀態", R, "        was_stopped = state.stopped or self._unsaved_stop\n",
      "        if getattr(self, '_seen', False) is False:\n            self._seen = True\n            state = replace(state, stopped=False)\n"
      "        was_stopped = state.stopped or self._unsaved_stop\n", ["R15"]),
-    ("R16", "抓不到價格當成 0 元", R, "            if q < 0 or price is None:\n                return None\n", "            if price is None:\n                continue\n", ["R16"]),
+    ("R16", "抓不到價格當成 0 元", R, "                if q < 0 or price is None:\n                    return None\n", "                if price is None:\n                    continue\n", ["R16"]),
     ("R17", "資料不足時連賣出也擋", R, "if order.side is Side.SELL or blocked_because is None:", "if (order.side is Side.SELL and blocked_because != NO_DATA) or blocked_because is None:", ["R17"]),
     ("R18", "資料不足就直接進入停止狀態", R, "        newly_stopped = False\n",
      "        if not data_ok and not new.stopped:\n            new = replace(new, stopped=True)\n        newly_stopped = False\n", ["R18"]),
