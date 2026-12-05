@@ -61,9 +61,8 @@ class RiskGate:
         data_ok = day is not None and value is not None
 
         if data_ok and (new.day is None or day > new.day):
-            new = replace(new, day=day, baseline=value)  # first full reading of a new day (R11, R24)
-        elif data_ok and day == new.day and new.baseline is None:
-            new = replace(new, baseline=value)  # first full reading after a resume (R22)
+            # first full reading of a new day (R11, R24) or after a resume/first use (R22)
+            new = replace(new, day=day, baseline=value)
         elif data_ok and day < new.day:
             data_ok = False  # the clock went backwards: treat as bad data
 
