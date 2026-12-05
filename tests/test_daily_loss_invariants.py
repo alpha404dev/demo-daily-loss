@@ -52,8 +52,7 @@ class Model:
             self.stopped = True
 
     def resume(self) -> None:
-        if self.readable and not self.stopped:
-            return  # nothing to resume: baseline unchanged
+        # the person's resume always restarts the count (also from a damaged or stuck record)
         self.readable, self.stopped, self.day, self.baseline = True, False, None, None
 
 

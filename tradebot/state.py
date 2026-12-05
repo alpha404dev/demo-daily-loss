@@ -1,12 +1,16 @@
 """The daily-loss record: today's baseline and whether trading is stopped.
 
 It lives in a small JSON file so a restart cannot forget a stop (rules/daily-loss.md R14, R15).
+A lock file next to it lets only one program read-then-write it at a time.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -15,7 +19,7 @@ from typing import Protocol
 
 
 class StateUnreadable(Exception):
-    """The record is missing, empty or damaged (R19)."""
+    """The record is missing, empty, damaged or cannot be locked (R19)."""
 
 
 class StateWriteFailed(Exception):
@@ -24,12 +28,13 @@ class StateWriteFailed(Exception):
 
 @dataclass(frozen=True)
 class DailyState:
-    day: date | None  # UTC trading day the baseline belongs to; None = not started yet
-    baseline: Decimal | None  # total value at the start of `day`; None = take the next full reading
+    day: date | None  # UTC trading day the baseline belongs to; None = take the next full reading
+    baseline: Decimal | None  # total value at the start of `day`
     stopped: bool
 
 
 class StateStore(Protocol):
+    def locked(self) -> AbstractContextManager[None]: ...
     def load(self) -> DailyState: ...
     def save(self, state: DailyState) -> None: ...
 
@@ -38,17 +43,34 @@ class JsonFileStateStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
 
+    @contextmanager
+    def locked(self) -> Iterator[None]:
+        """Only one reader-then-writer at a time, across processes (the bot and the resume command)."""
+        try:
+            fd = os.open(f"{self.path}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as e:
+            raise StateUnreadable(f"{self.path}.lock: {e!r}") from e
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)  # closing releases the lock
+
     def load(self) -> DailyState:
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-            day = None if raw["day"] is None else date.fromisoformat(raw["day"])
-            baseline = None if raw["baseline"] is None else Decimal(raw["baseline"])
-            stopped = raw["stopped"]
+            day_text, baseline_text, stopped = raw["day"], raw["baseline"], raw["stopped"]
+            if (day_text is None) != (baseline_text is None):
+                raise ValueError("day and baseline must both be set or both be empty")
+            if day_text is not None and not (isinstance(day_text, str) and isinstance(baseline_text, str)):
+                raise ValueError("day and baseline must be text")
+            day = None if day_text is None else date.fromisoformat(day_text)
+            baseline = None if baseline_text is None else Decimal(baseline_text)
             if type(stopped) is not bool:
                 raise ValueError("stopped must be true or false")
-            if baseline is not None and not baseline.is_finite():
-                raise ValueError("baseline must be a finite number")
-        except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as e:
+            if baseline is not None and (not baseline.is_finite() or baseline < 0):
+                raise ValueError("baseline must be a finite number, not negative")
+        except Exception as e:  # anything odd about the record means it cannot be trusted (R19)
             raise StateUnreadable(f"{self.path}: {e!r}") from e
         return DailyState(day=day, baseline=baseline, stopped=stopped)
 

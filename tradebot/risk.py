@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, Inexact, getcontext, localcontext
 
 from .account import Account
 from .orders import Decision, Order, Side
@@ -43,7 +43,13 @@ class RiskGate:
 
     def _evaluate(self, account: Account) -> str | None:
         try:
-            return self._evaluate_unguarded(account)
+            with self._store.locked():
+                return self._evaluate_unguarded(account)
+        except StateUnreadable:  # cannot even lock the record: look without changing anything
+            try:
+                return STOPPED if self._store.load().stopped or self._unsaved_stop else NO_RECORD
+            except Exception:
+                return NO_RECORD
         except Exception:  # a bug here must never turn into an approved buy
             return INTERNAL_ERROR
 
@@ -70,20 +76,26 @@ class RiskGate:
             data_ok = False  # a loss percentage of nothing cannot be computed
 
         newly_stopped = False
-        if data_ok and not new.stopped and new.baseline - value >= DAILY_LOSS_LIMIT * new.baseline:
+        reached = _loss_reaches_limit(new.baseline, value) if data_ok else None
+        if reached is None:
+            data_ok = False  # loss could not be computed exactly (absurd figures)
+        if data_ok and not new.stopped and reached:
             new = replace(new, stopped=True)
             newly_stopped = True
 
+        write_failed = False
         if new != state:
             try:
                 self._store.save(new)
                 self._unsaved_stop = False
             except StateWriteFailed:
                 self._unsaved_stop = new.stopped
-                return WRITE_FAILED
+                write_failed = True
 
         if was_stopped:
             return STOPPED
+        if write_failed:
+            return WRITE_FAILED
         if newly_stopped:
             return LIMIT_HIT
         if not data_ok:
@@ -93,29 +105,49 @@ class RiskGate:
 
 def _trading_day(now: datetime | None) -> date | None:
     """The UTC calendar day (Binance's day: 08:00 Taiwan to 08:00 Taiwan). None if unknown."""
-    if not isinstance(now, datetime) or now.utcoffset() is None:
+    try:
+        if not isinstance(now, datetime) or now.utcoffset() is None:
+            return None
+        return now.astimezone(timezone.utc).date()
+    except (OverflowError, ValueError):  # a clock at the very edge of the calendar is bad data
         return None
-    return now.astimezone(timezone.utc).date()
+
+
+def _exact_context():
+    """Decimal arithmetic that refuses to round: anything it cannot do exactly raises instead."""
+    ctx = getcontext().copy()
+    ctx.prec = 10_000
+    ctx.traps[Inexact] = True
+    return localcontext(ctx)
+
+
+def _loss_reaches_limit(baseline: Decimal, value: Decimal) -> bool | None:
+    try:
+        with _exact_context():
+            return baseline - value >= DAILY_LOSS_LIMIT * baseline
+    except ArithmeticError:
+        return None
 
 
 def _total_value(account: Account) -> Decimal | None:
     """Cash plus every holding at its current price, exactly. None if any needed figure is missing or wrong."""
     try:
-        total = _exact(account.cash)
-        if total < 0:
-            return None
-        for symbol, qty in account.positions.items():
-            q = _exact(qty)
-            if q == 0:
-                continue
-            price = account.prices.get(symbol)
-            if q < 0 or price is None:
+        with _exact_context():
+            total = _exact(account.cash)
+            if total < 0:
                 return None
-            p = _exact(price)
-            if p <= 0:
-                return None
-            total += q * p
-        return total
+            for symbol, qty in account.positions.items():
+                q = _exact(qty)
+                if q == 0:
+                    continue
+                price = account.prices.get(symbol)
+                if q < 0 or price is None:
+                    return None
+                p = _exact(price)
+                if p <= 0:
+                    return None
+                total += q * p
+            return total
     except (TypeError, ValueError, ArithmeticError):
         return None
 
