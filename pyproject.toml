@@ -14,3 +14,18 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.importlinter]
+root_package = "tradebot"
+
+[[tool.importlinter.contracts]]
+name = "strategy never reaches the exchange (orders go through the risk gate)"
+type = "forbidden"
+source_modules = ["tradebot.strategy"]
+forbidden_modules = ["tradebot.exchange", "tradebot.engine"]
+
+[[tool.importlinter.contracts]]
+name = "only the engine may use the exchange client"
+type = "forbidden"
+source_modules = ["tradebot.strategy", "tradebot.risk", "tradebot.account", "tradebot.orders", "tradebot.state", "tradebot.resume"]
+forbidden_modules = ["tradebot.exchange"]
