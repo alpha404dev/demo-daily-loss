@@ -1,15 +1,131 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date, datetime, timezone
+from decimal import Decimal
+
 from .account import Account
-from .orders import Decision, Order
+from .orders import Decision, Order, Side
+from .state import DailyState, StateStore, StateUnreadable, StateWriteFailed
+
+DAILY_LOSS_LIMIT = Decimal("0.03")  # rules/daily-loss.md: stop at a 3.00% loss, inclusive
+
+# Reasons shown to the user, worded as in rules/daily-loss.md
+LIMIT_HIT = "當日虧損達 3%"
+STOPPED = "已停止，等待人工恢復"
+NO_DATA = "資料不足"
+NO_RECORD = "記錄讀不到"
+WRITE_FAILED = "記錄寫不進去"
+INTERNAL_ERROR = "風控內部錯誤"
 
 
 class RiskGate:
-    """Every order must pass through here before it reaches the exchange."""
+    """Every order must pass through here before it reaches the exchange.
 
-    def __init__(self, store=None) -> None:  # stub: daily-loss rule not written yet
+    Daily loss limit (rules/daily-loss.md): once today's total value is 3% or more below the
+    value at the start of the UTC day, buys are blocked until a person runs the resume command.
+    Sells are never blocked by this rule.
+    """
+
+    def __init__(self, store: StateStore) -> None:
         self._store = store
-
-    def update(self, account: Account) -> None:
-        pass
+        self._unsaved_stop = False  # a stop this process could not write to the record yet
 
     def check(self, order: Order, account: Account) -> Decision:
-        return Decision(approved=True)
+        blocked_because = self._evaluate(account)
+        if order.side is Side.SELL or blocked_because is None:
+            return Decision(approved=True)
+        return Decision(approved=False, reason=blocked_because)
+
+    def update(self, account: Account) -> None:
+        """Look at the account without an order, so a stop triggers even when nothing is bought."""
+        self._evaluate(account)
+
+    def _evaluate(self, account: Account) -> str | None:
+        try:
+            return self._evaluate_unguarded(account)
+        except Exception:  # a bug here must never turn into an approved buy
+            return INTERNAL_ERROR
+
+    def _evaluate_unguarded(self, account: Account) -> str | None:
+        """Bring the record up to date. Return why buys are blocked right now, or None."""
+        try:
+            state = self._store.load()
+        except StateUnreadable:
+            return NO_RECORD
+
+        was_stopped = state.stopped or self._unsaved_stop
+        day = _trading_day(account.now)
+        value = _total_value(account)
+        new = replace(state, stopped=was_stopped)
+        data_ok = day is not None and value is not None
+
+        if data_ok and (new.day is None or day > new.day):
+            new = replace(new, day=day, baseline=value)  # first full reading of a new day (R11, R24)
+        elif data_ok and day == new.day and new.baseline is None:
+            new = replace(new, baseline=value)  # first full reading after a resume (R22)
+        elif data_ok and day < new.day:
+            data_ok = False  # the clock went backwards: treat as bad data
+
+        if data_ok and new.baseline is not None and new.baseline <= 0:
+            data_ok = False  # a loss percentage of nothing cannot be computed
+
+        newly_stopped = False
+        if data_ok and not new.stopped and new.baseline - value >= DAILY_LOSS_LIMIT * new.baseline:
+            new = replace(new, stopped=True)
+            newly_stopped = True
+
+        if new != state:
+            try:
+                self._store.save(new)
+                self._unsaved_stop = False
+            except StateWriteFailed:
+                self._unsaved_stop = new.stopped
+                return WRITE_FAILED
+
+        if was_stopped:
+            return STOPPED
+        if newly_stopped:
+            return LIMIT_HIT
+        if not data_ok:
+            return NO_DATA
+        return None
+
+
+def _trading_day(now: datetime | None) -> date | None:
+    """The UTC calendar day (Binance's day: 08:00 Taiwan to 08:00 Taiwan). None if unknown."""
+    if not isinstance(now, datetime) or now.utcoffset() is None:
+        return None
+    return now.astimezone(timezone.utc).date()
+
+
+def _total_value(account: Account) -> Decimal | None:
+    """Cash plus every holding at its current price, exactly. None if any needed figure is missing or wrong."""
+    try:
+        total = _exact(account.cash)
+        if total < 0:
+            return None
+        for symbol, qty in account.positions.items():
+            q = _exact(qty)
+            if q == 0:
+                continue
+            price = account.prices.get(symbol)
+            if q < 0 or price is None:
+                return None
+            p = _exact(price)
+            if p <= 0:
+                return None
+            total += q * p
+        return total
+    except (TypeError, ValueError, ArithmeticError):
+        return None
+
+
+def _exact(x: object) -> Decimal:
+    """The number as written (0.1 stays 0.1), so 3.00% is exactly 3.00%."""
+    if isinstance(x, bool) or not isinstance(x, (int, float, Decimal)):
+        raise TypeError(f"not a number: {x!r}")
+    d = Decimal(repr(x)) if isinstance(x, float) else Decimal(x)
+    if not d.is_finite():
+        raise ValueError(f"not a finite number: {x!r}")
+    return d

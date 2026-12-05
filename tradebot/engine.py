@@ -11,4 +11,5 @@ def run_once(account: Account, gate: RiskGate, client: ExchangeClient) -> list[s
         decision = gate.check(order, account)
         if decision.approved:
             ids.append(client.send_order(order))
+    gate.update(account)  # a stop triggers even on a round with nothing to buy
     return ids
