@@ -17,13 +17,15 @@ The model that wrote the code and the tests shares their blind spots. A second r
 
 3. **Rerun every finding yourself.** Keep it only if the output shows the failure and the failure breaks a rule row, an invariant or the stated intent. Drop the rest and count them.
 4. **Merge findings with the same root cause.**
-5. **For each kept finding**, add a failing test named after the rule row (or propose a new row as a red card), then fix the code. Rerun the reviewer's command to confirm it no longer fails.
-6. **Do not let the reviewer change the code or the rule table.** It reports; the author fixes; the human decides on table changes.
+5. **For each kept finding**, decide what it is: a bug that breaks an approved row or invariant (fix it now), or a question the rules do not answer (record an open red card or a proposed row; see `verified-change`, "Questions that come up mid-loop"). For a fix, add a failing test named after the rule row first, then fix the code.
+6. **Confirm the fix with the reviewer's evidence.** Rerun the reviewer's command; it must no longer show the failure. Sometimes the command cannot run unchanged after the fix (for example, it raced two writers and now waits on the new lock forever). Then rewrite it as an equivalent test that checks the same outcome against the new code, with a time limit, and keep that test in the suite. Say that you rewrote it.
+7. **Do not let the reviewer change the code or the rule table.** It reports; the author fixes; the human decides on table changes.
 
 ## Output
 
 - Reviewer used.
-- Kept findings: title, row, command, output before fix, output after fix.
+- Kept findings: title, row, command, output before fix, output after fix (or the equivalent test, if the command was rewritten).
+- Findings that became open red cards or proposed rows.
 - Dropped: how many, and the main reasons (could not reproduce, not a rule violation, duplicate).
 
 ## Cost control

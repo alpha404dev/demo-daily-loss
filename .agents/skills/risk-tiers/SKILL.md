@@ -6,7 +6,7 @@ license: MIT
 
 # Risk tiers
 
-Not every part deserves every check. Checks cost time and, for AI review, money on every run. Spend them where a bug costs the most.
+Not every part deserves every check. Checks cost time and, for AI review, money on every run: one tier A rule with every gate can take an hour of agent time and hundreds of thousands of tokens. Spend them where a bug costs the most.
 
 ## The question
 
@@ -22,17 +22,22 @@ A single control can sit in a higher tier than its component. A stop button on a
 
 ## Gates per tier
 
+This table is what each tier needs for its best verdict. `verification-budget` decides how deep each gate goes. If the user's budget leaves out a gate this table lists, the budget wins, but the verdict says so: "ready for sandbox (reduced: no review, no fault drill)" (see `evidence-report`).
+
 | Gate (skill) | A | B | C |
 | --- | --- | --- | --- |
 | Red cards and an approved rule table (`red-cards`, `rule-table`) | yes | yes | yes |
 | Tests from rules, red before green (`tests-from-rules`) | yes | yes | yes |
-| Break it (`break-it`) | yes | yes | optional |
-| Invariant fuzzing (`invariant-fuzzing`) | yes | when the table has always/never rows | no |
+| Break it (`break-it`) | yes | rows that protect against loss | optional |
+| Invariant fuzzing (`invariant-fuzzing`) | yes, for money, limit and quantity rules | when the budget allows | no |
 | Boundary guard (`boundary-guard`) | when a structural rule exists | when a structural rule exists | when a structural rule exists |
-| Adversarial review (`adversarial-review`) | yes | large changes | no |
-| Fault drill (`fault-drill`) | when it talks to an outside service | when it talks to an outside service | no |
+| Adversarial review (`adversarial-review`) | once per component, and after large changes | when the budget allows | no |
+| Fault drill (`fault-drill`) | when it depends on an outside service, saved state, the clock or restarts | when it depends on an outside service | no |
 | Evidence report (`evidence-report`) | yes | yes | short form |
 | Sandbox or paper run before real use | yes, for a period agreed in advance | recommended | no |
+| Best verdict on local evidence alone (`evidence-report`) | ready for sandbox | ready | ready |
+
+Tier A stops at "ready for sandbox" on purpose: local tests reach evidence level 4 at most, and anything that can directly lose money or data needs level 5 from a sandbox or paper run before it is called ready.
 
 ## Steps
 
