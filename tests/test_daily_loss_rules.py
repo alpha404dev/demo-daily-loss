@@ -1,13 +1,18 @@
-"""One test per row of rules/daily-loss.md. Expected values are copied from the table."""
+"""One test per row of rules/daily-loss.md. Expected values are copied from the table.
+
+Since EP03 the record lives in PostgreSQL: running every row here on the database is
+rules/trader-memory.md M1 ("R1-R25 behave exactly as before").
+"""
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tradebot import db
 from tradebot import resume as resume_cmd
 from tradebot.account import Account
 from tradebot.orders import Order, Side
 from tradebot.risk import RiskGate
-from tradebot.state import JsonFileStateStore
+from tradebot.state import PgStateStore
 
 TW = timezone(timedelta(hours=8))  # Taiwan / Hong Kong time; the trading day starts 08:00 here
 DAY0 = datetime(2026, 12, 7, tzinfo=TW)
@@ -31,9 +36,9 @@ def cash(value: float, when: datetime) -> Account:
     return Account(cash=value, now=when)
 
 
-def new_gate(path) -> RiskGate:
-    """A fresh gate on the same record file = the program after a restart."""
-    return RiskGate(JsonFileStateStore(path))
+def new_gate(url) -> RiskGate:
+    """A fresh gate on the same database = the program after a restart."""
+    return RiskGate(PgStateStore(db.connect(url)))
 
 
 def blocked(decision, reason: str) -> bool:
@@ -41,10 +46,10 @@ def blocked(decision, reason: str) -> bool:
 
 
 @pytest.fixture
-def state_file(tmp_path):
-    path = tmp_path / "daily_loss.json"
-    assert resume_cmd.main([str(path)]) == 0  # first use: the one-line command creates the record
-    return path
+def state_file(db_url):
+    """The record (in the test's own database). First use: the one-line resume command."""
+    assert resume_cmd.main([]) == 0
+    return db_url
 
 
 @pytest.fixture
@@ -119,7 +124,7 @@ def test_R9_new_day_does_not_resume(gate):
 def test_R10_only_a_person_resumes(gate, state_file):
     trigger_stop(gate)
     assert blocked(gate.check(BUY, cash(9_900, at(0, 10))), STOPPED)
-    assert resume_cmd.main([str(state_file)]) == 0
+    assert resume_cmd.main([]) == 0
     assert gate.check(BUY, cash(9_900, at(0, 10, 5))).approved is True
 
 
@@ -181,14 +186,15 @@ def test_R18_data_back_normal_judgement(gate):
     assert gate.check(BUY, back).approved is True  # 5,000 + 4,900 = 9,900, loss 1.00%
 
 
-@pytest.mark.parametrize("damage", ["garbage", "empty", "missing"])
+@pytest.mark.parametrize("damage", ["baseline-without-day", "negative-baseline", "missing"])
 def test_R19_unreadable_record_blocks_buys_sells_still_allowed(gate, state_file, damage):
-    if damage == "garbage":
-        state_file.write_text("{not json", encoding="utf-8")
-    elif damage == "empty":
-        state_file.write_text("", encoding="utf-8")
-    else:
-        state_file.unlink(missing_ok=True)
+    """The database is reachable but the record is damaged or missing (R19 as worded since EP03)."""
+    with db.connect(state_file) as conn:
+        if damage == "missing":
+            conn.execute("DELETE FROM risk_state")
+        else:  # someone removed the database's own checks first, then wrote nonsense
+            conn.execute("ALTER TABLE risk_state DROP CONSTRAINT IF EXISTS risk_state_check, DROP CONSTRAINT IF EXISTS risk_state_baseline_check")
+            conn.execute("UPDATE risk_state SET day = NULL" if damage == "baseline-without-day" else "UPDATE risk_state SET baseline = -5")
     d = gate.check(BUY, cash(10_000, at(0, 10)))
     assert blocked(d, NO_RECORD), d
     assert gate.check(SELL, cash(10_000, at(0, 10))).approved is True
@@ -206,13 +212,13 @@ def test_R21_known_limit_withdrawal_counts_as_loss(gate):
 
 def test_R22_resume_rebaselines_at_current_value(gate, state_file):
     trigger_stop(gate)
-    assert resume_cmd.main([str(state_file)]) == 0
+    assert resume_cmd.main([]) == 0
     assert gate.check(BUY, cash(9_700, at(0, 10))).approved is True
 
 
 def test_R23_after_resume_another_3_percent_stops_again(gate, state_file):
     trigger_stop(gate)
-    assert resume_cmd.main([str(state_file)]) == 0
+    assert resume_cmd.main([]) == 0
     assert gate.check(BUY, cash(9_700, at(0, 10))).approved is True
     d = gate.check(BUY, cash(9_409, at(0, 11)))
     assert blocked(d, LIMIT_HIT), d

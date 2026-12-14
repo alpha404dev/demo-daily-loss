@@ -4,26 +4,34 @@ Random sessions over several days mix price moves, missing data, buys, sells, re
 damaged records, rounds with no orders, and clocks that jump. A small reference model, written
 from the table's definitions with exact fractions (not the code under test), tracks the baseline.
 
+Since EP03 every session runs on PostgreSQL (rules/trader-memory.md M1): a damaged record is a
+deleted row, a restart is a new connection (and, through the engine, a new trading program).
+
 Run the full budget with: HYPOTHESIS_PROFILE=thorough uv run pytest tests/test_daily_loss_invariants.py
 """
 from __future__ import annotations
 
-import tempfile
+import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
-from pathlib import Path
 
+import pytest
 from hypothesis import event as hevent
 from hypothesis import given, note, seed
 from hypothesis import strategies as st
 
-from tradebot import engine
+from tradebot import db
 from tradebot import resume as resume_cmd
 from tradebot.account import Account
 from tradebot.orders import Order, Side
+from tradebot.engine import Trader
 from tradebot.risk import RiskGate
-from tradebot.state import JsonFileStateStore
+from tradebot.state import PgStateStore
+
+from conftest import drop_database, fresh_database
+from fakes import FakeExchange, Plan
 
 SEED = 20261205
 LIMIT = Fraction(3, 100)
@@ -39,8 +47,12 @@ class Model:
     stopped: bool = False
     day: date | None = None
     baseline: Fraction | None = None
+    resume_pending: bool = False
 
     def reading(self, now: datetime | None, value: Fraction | None) -> None:
+        if self.resume_pending:  # M6: a resume waits in the controls table until the next check
+            self.readable, self.stopped, self.day, self.baseline = True, False, None, None
+            self.resume_pending = False
         if not self.readable or now is None or now.utcoffset() is None or value is None:
             return
         d = now.astimezone(timezone.utc).date()
@@ -52,8 +64,9 @@ class Model:
             self.stopped = True
 
     def resume(self) -> None:
-        # the person's resume always restarts the count (also from a damaged or stuck record)
-        self.readable, self.stopped, self.day, self.baseline = True, False, None, None
+        # the person's resume always restarts the count (also from a damaged or stuck record),
+        # applied by the program at its next check (rules/trader-memory.md M6)
+        self.resume_pending = True
 
 
 def exact_value(acct: Account) -> Fraction | None:
@@ -81,26 +94,92 @@ event = st.integers(0, 19).flatmap(lambda r: special if r == 0 else tick)  # abo
 sessions = st.tuples(start, st.lists(event, min_size=10, max_size=80))
 
 
-def run_session(session, use_engine: bool):
+@pytest.fixture(scope="module")
+def session_db(pg_admin_url):
+    url = fresh_database(pg_admin_url)
+    yield url
+    drop_database(pg_admin_url, url)
+
+
+@contextmanager
+def empty_database(url: str):
+    """Every session starts from an empty database; DATABASE_URL points at it for the commands."""
+    with db.connect(url) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+    old = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = url
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = old
+
+
+class GateProgram:
+    """The risk gate alone, on its own connection; restart = a new connection and a new gate."""
+
+    def __init__(self, url):
+        self.url, self.conn = url, None
+        self.restart()
+
+    def restart(self):
+        if self.conn is not None:
+            self.conn.close()
+        self.conn = db.connect(self.url)
+        self.gate = RiskGate(PgStateStore(self.conn))
+
+    def close(self):
+        self.conn.close()
+
+
+class TraderProgram:
+    """The whole trading program; restart = stop it and start a new one."""
+
+    def __init__(self, url, exchange):
+        self.url, self.exchange, self.plan, self.trader = url, exchange, Plan(), None
+        self.restart()
+
+    def restart(self):
+        if self.trader is not None:
+            self.trader.close()
+        self.trader = Trader(self.exchange, strategy=self.plan, database_url=self.url, out=lambda _l: None)
+        assert self.trader.start(wait=False)
+
+    def close(self):
+        self.trader.close()
+
+
+def run_session(session, url, program):
     (cash_cents, qty_e4, price0), steps = session
     cash, qty, price = Fraction(cash_cents), Fraction(qty_e4, 10_000), Fraction(price0)
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "daily_loss.json"
-        assert resume_cmd.main([str(path)]) == 0  # first use
-        gate = RiskGate(JsonFileStateStore(path))
+    with empty_database(url):
+        assert resume_cmd.main([]) == 0  # first use
+        prog = program()
+        try:
+            yield from _steps(prog, url, steps, cash, qty, price)
+        finally:
+            prog.close()
+
+
+def _steps(prog, url, steps, cash, qty, price):
+    if True:
         model = Model()
+        model.resume()  # the first-use resume above is applied at the first check, like any other
         now = START
         for step in steps:
             kind = step[0]
             if kind == "restart":
-                gate = RiskGate(JsonFileStateStore(path))
+                prog.restart()
                 continue
             if kind == "resume":
-                resume_cmd.main([str(path)])
+                resume_cmd.main([])
                 model.resume()
                 continue
             if kind == "corrupt":
-                path.write_text("{damaged", encoding="utf-8")
+                with db.connect(url) as conn:
+                    conn.execute("DELETE FROM risk_state")
                 model.readable = False
                 continue
             _, mins, cash_bp, price_bp, _unused, price_missing, clk, side = step
@@ -114,7 +193,7 @@ def run_session(session, use_engine: bool):
             data_ok = clk == "ok" and value is not None
             before_day = model.day
             note(f"{step} -> value={value}")
-            yield gate, model, acct, side, data_ok, before_day, when, value
+            yield prog, model, acct, side, data_ok, before_day, when, value
 
 
 def check_invariants(model: Model, side, approved: bool, data_ok: bool, clock_went_back: bool):
@@ -132,9 +211,10 @@ def check_invariants(model: Model, side, approved: bool, data_ok: bool, clock_we
 
 
 @seed(SEED)
-@given(sessions)
-def test_always_never_hold_for_random_sessions(steps):
-    for gate, model, acct, side, data_ok, before_day, when, value in run_session(steps, use_engine=False):
+@given(steps=sessions)
+def test_always_never_hold_for_random_sessions(session_db, steps):
+    for prog, model, acct, side, data_ok, before_day, when, value in run_session(steps, session_db, lambda: GateProgram(session_db)):
+        gate = prog.gate
         model.reading(when, value)
         went_back = data_ok and before_day is not None and when.astimezone(timezone.utc).date() < before_day
         if side is None:
@@ -144,34 +224,19 @@ def test_always_never_hold_for_random_sessions(steps):
         check_invariants(model, side, d.approved, data_ok, went_back)
 
 
-class RecordingExchange:
-    """Fake exchange: keeps every order it receives."""
-
-    def __init__(self) -> None:
-        self.received: list[Order] = []
-
-    def send_order(self, order: Order) -> str:
-        self.received.append(order)
-        return f"id{len(self.received)}"
-
-
 @seed(SEED)
-@given(sessions)
-def test_engine_never_sends_a_buy_the_rule_forbids(steps):
-    """Through the real engine: rounds with no orders still count as readings, and no buy
+@given(steps=sessions)
+def test_engine_never_sends_a_buy_the_rule_forbids(session_db, steps):
+    """Through the real trading program: rounds with no orders still count as readings, and no buy
     reaches the exchange in the stop state, with missing data, or with an unreadable record."""
-    exchange = RecordingExchange()
-    for gate, model, acct, side, data_ok, before_day, when, value in run_session(steps, use_engine=True):
+    exchange = FakeExchange()
+    for prog, model, acct, side, data_ok, before_day, when, value in run_session(
+            steps, session_db, lambda: TraderProgram(session_db, exchange)):
         model.reading(when, value)
         went_back = data_ok and before_day is not None and when.astimezone(timezone.utc).date() < before_day
-        orders = [] if side is None else [Order("BTCUSDT", side, 0.01)]
+        prog.plan.orders = [] if side is None else [Order("BTCUSDT", side, 0.01)]
         sent_before = len(exchange.received)
-        original = engine.moving_average_cross
-        engine.moving_average_cross = lambda _acct, _o=orders: list(_o)
-        try:
-            engine.run_once(acct, gate, exchange)
-        finally:
-            engine.moving_average_cross = original
+        prog.trader.run_once(acct)
         sent = exchange.received[sent_before:]
         if side is not None:
             check_invariants(model, side, bool(sent), data_ok, went_back)

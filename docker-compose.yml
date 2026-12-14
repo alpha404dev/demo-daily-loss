@@ -1,0 +1,25 @@
+# The trading system's memory: PostgreSQL 17 (rules/trader-memory.md).
+# Start: docker compose up -d     Stop: docker compose stop
+# Data lives in the named volume "tradebot-pgdata", outside the container: removing or upgrading the
+# container keeps it. Only this computer can connect (127.0.0.1). The password is for this local demo;
+# set POSTGRES_PASSWORD (and DATABASE_URL to match) before using anything but test money.
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tradebot
+      POSTGRES_USER: tradebot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tradebot-local}
+    ports:
+      - "127.0.0.1:${TRADEBOT_DB_PORT:-55432}:5432"
+    volumes:
+      - tradebot-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tradebot -d tradebot"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  tradebot-pgdata:

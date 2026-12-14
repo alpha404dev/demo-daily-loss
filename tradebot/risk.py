@@ -56,9 +56,19 @@ class RiskGate:
     def _evaluate_unguarded(self, account: Account) -> str | None:
         """Bring the record up to date. Return why buys are blocked right now, or None."""
         try:
-            state = self._store.load()
+            resumes = self._store.pending_resumes()
         except StateUnreadable:
-            return NO_RECORD
+            resumes = ()
+        if resumes:
+            # a person's resume (rules/trader-memory.md M6): restart the count from the next full reading,
+            # also out of a missing, damaged or stuck record (R10, R19, R22)
+            state = DailyState(day=None, baseline=None, stopped=False)
+            self._unsaved_stop = False
+        else:
+            try:
+                state = self._store.load()
+            except StateUnreadable:
+                return NO_RECORD
 
         was_stopped = state.stopped or self._unsaved_stop
         day = _trading_day(account.now)
@@ -84,9 +94,9 @@ class RiskGate:
             newly_stopped = True
 
         write_failed = False
-        if new != state:
+        if new != state or resumes:
             try:
-                self._store.save(new)
+                self._store.save(new, applied_controls=resumes)
                 self._unsaved_stop = False
             except StateWriteFailed:
                 self._unsaved_stop = new.stopped

@@ -28,6 +28,10 @@ def test_boundaries_hold():
         ("strategy.py", "from . import engine\n", "strategy never reaches the exchange"),
         ("risk.py", "from .exchange import ExchangeClient\n", "only the engine may use the exchange client"),
         ("resume.py", "from .exchange import ExchangeClient\n", "only the engine may use the exchange client"),
+        ("order_log.py", "from .exchange import ExchangeClient\n", "only the engine may use the exchange client"),
+        ("strategy.py", "from . import db\n", "strategy never touches the database"),
+        ("strategy.py", "import psycopg\n", "strategy never touches the database"),
+        ("strategy.py", "from .order_log import record_new\n", "strategy never touches the database"),
     ],
 )
 def test_boundary_check_catches_a_deliberate_violation(tmp_path, module, bad_line, contract):
