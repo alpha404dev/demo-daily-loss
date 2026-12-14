@@ -15,6 +15,7 @@ import os
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from fractions import Fraction
 
 import pytest
@@ -22,7 +23,7 @@ from hypothesis import event as hevent
 from hypothesis import given, note, seed
 from hypothesis import strategies as st
 
-from tradebot import db
+from tradebot import db, ledger
 from tradebot import resume as resume_cmd
 from tradebot.account import Account
 from tradebot.orders import Order, Side
@@ -150,6 +151,17 @@ class TraderProgram:
     def close(self):
         self.trader.close()
 
+    def mirror(self, acct):
+        """Since EP03 part 3-2 the trading program reads holdings from the ledger (rules/ledger.md B15):
+        put the same holdings there (as corrections under 'unallocated') before the round."""
+        want = {"USDT": Decimal(repr(acct.cash)), "BTC": Decimal(repr(acct.positions["BTCUSDT"]))}
+        with db.connect(self.url) as conn:
+            have = ledger.account_layer(conn)
+            for asset, qty in want.items():
+                delta = qty - have.get(asset, Decimal(0))
+                if delta:
+                    ledger.adjust(conn, ledger.UNALLOCATED, asset, delta, "測試：照快照擺出持有量")
+
 
 def run_session(session, url, program):
     (cash_cents, qty_e4, price0), steps = session
@@ -236,6 +248,7 @@ def test_engine_never_sends_a_buy_the_rule_forbids(session_db, steps):
         went_back = data_ok and before_day is not None and when.astimezone(timezone.utc).date() < before_day
         prog.plan.orders = [] if side is None else [Order("BTCUSDT", side, 0.01)]
         sent_before = len(exchange.received)
+        prog.mirror(acct)
         prog.trader.run_once(acct)
         sent = exchange.received[sent_before:]
         if side is not None:

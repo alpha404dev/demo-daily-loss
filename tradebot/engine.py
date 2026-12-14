@@ -10,6 +10,14 @@ The trading program (rules/trader-memory.md):
 - an exchange that does not answer within 10 seconds counts as no answer (M14).
 - taking over while an order recorded by an earlier program may still be on its way: wait until it is
   10 seconds old before sending anything (open red card 17, interim choice a).
+
+The ledger (rules/ledger.md), written only by this program:
+- first start: the exchange's balances become the opening balance (B8); every start sets any stored
+  position back to its ledger sum (B14) and raises the ledger alarm if anything is negative.
+- every round: record the fills and transfers the exchange reported (B2-B5, B9, B12), apply allocate and
+  clear-alarm instructions (B16-B19), then judge orders on the account layer of the ledger (B15).
+  Only prices and the time come from the snapshot passed in.
+- while the ledger alarm is raised, buys are blocked ("帳本異常"); sells go through (B9).
 """
 from __future__ import annotations
 
@@ -17,13 +25,14 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 
 import psycopg
 
-from . import db, order_log
+from . import db, ledger, order_log
 from .account import Account
 from .exchange import ExchangeClient
-from .orders import Order
+from .orders import Order, Side
 from .risk import RiskGate
 from .state import PgStateStore
 from .strategy import moving_average_cross
@@ -36,6 +45,8 @@ OTHER_TRADER = "另一個交易程式還在跑"
 WAITING = "另一個交易程式還在跑，等待中"
 NO_ANSWER = "送出時出錯或沒回應，待查"
 RESTART_NOTE = "重開時未完成"
+LEDGER_ALARM = ledger.ALARM
+NO_BALANCES = "讀不到交易所餘額"
 
 
 @dataclass(frozen=True)
@@ -79,6 +90,7 @@ class Trader:
         self.send_timeout_seconds = send_timeout_seconds
         self.takeover_wait_seconds = takeover_wait_seconds
         self._hold_until = 0.0  # monotonic time before which nothing is sent (card 17)
+        self._inbox: list = []  # fills and transfers taken from the exchange, not yet in the ledger
 
     # ---- start-up (design section 6, steps 1 and 2)
 
@@ -88,7 +100,7 @@ class Trader:
             why = self._try_start()
             if why is None:
                 return True
-            self.out(WAITING if why == OTHER_TRADER else f"{DB_DOWN}，等待中")
+            self.out(WAITING if why == OTHER_TRADER else f"{why}，等待中")
             if not wait:
                 return False
             if stop is not None:
@@ -110,9 +122,21 @@ class Trader:
             [(in_flight_age,)] = conn.execute(
                 "SELECT extract(epoch FROM now() - max(created_at)) FROM orders WHERE status = 'NEW'").fetchall()
             pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)
+            try:
+                lines = ledger.record_opening_once(conn, self.exchange.balances)  # B8
+            except psycopg.Error:
+                raise
+            except Exception as e:  # noqa: BLE001 - the exchange did not answer: try again later
+                conn.close()
+                self.out(f"{NO_BALANCES}：{e!r}")
+                return NO_BALANCES
+            lines += ledger.rebuild_positions(conn)  # B14
+            lines += ledger.check_alarm(conn)
         except psycopg.Error:
             conn.close()
             return DB_DOWN
+        for line in lines:
+            self.out(line)
         if pending:
             self.out(f"重開時有 {len(pending)} 張單還沒走完，已標成待查：{', '.join(pending)}")
         if in_flight_age is not None and float(in_flight_age) < self.takeover_wait_seconds:
@@ -151,6 +175,8 @@ class Trader:
         results: list[Result] = []
         try:
             self._alive()
+            self._book_keeping()
+            account = self._ledger_account(account)  # B15: holdings from the ledger, prices from outside
             for order in orders:
                 results.append(self._place(order, account))
             self.gate.update(account)  # a stop triggers even on a round with nothing to buy
@@ -160,9 +186,64 @@ class Trader:
             results += [Result(o, sent=False, reason=DB_DOWN) for o in orders[len(results):]]
         return results
 
+    # ---- the ledger
+
+    def _book_keeping(self) -> None:
+        """Record what the exchange reported, apply people's instructions, raise the alarm on a negative."""
+        try:
+            self._inbox += list(self.exchange.take_events())
+        except Exception as e:  # noqa: BLE001 - nothing new this round; never lose what is already in the inbox
+            self.out(f"這一輪讀不到交易所的回報：{e!r}")
+        while self._inbox:
+            event = self._inbox[0]
+            try:
+                if isinstance(event, ledger.Fill):
+                    lines = ledger.record_fill(self.conn, event)
+                else:
+                    lines = ledger.record_transfer(self.conn, event)
+            except (psycopg.Error, ValueError, ArithmeticError) as e:
+                self._alive()  # connection lost: keep the event for the next round
+                lines = [self._quiet_notice("回報記不下來", f"{event!r}：{e!r}")]
+            self._inbox.pop(0)
+            self._print(lines)
+        try:
+            self._print(ledger.apply_controls(self.conn))
+            self._print(ledger.check_alarm(self.conn))
+        except psycopg.Error:
+            self._alive()
+            raise
+
+    def _ledger_account(self, market: Account) -> Account:
+        layer = ledger.account_layer(self.conn)
+        cash = layer.pop("USDT", Decimal(0))
+        held = {f"{asset}USDT": qty for asset, qty in layer.items() if qty != 0}
+        return Account(cash=cash, positions=held, prices=dict(market.prices), now=market.now)
+
+    def _alarm(self) -> bool:
+        try:
+            return ledger.alarm_raised(self.conn)
+        except psycopg.Error:
+            self._alive()
+            return True  # cannot tell: treat as raised
+
+    def _quiet_notice(self, kind: str, detail: str) -> str:
+        try:
+            self.conn.execute("INSERT INTO risk_events (kind, detail) VALUES (%s, %s)", [kind, detail])
+        except psycopg.Error:
+            self._alive()
+        return f"通知：{kind}：{detail}"
+
+    def _print(self, lines: list[str]) -> None:
+        for line in lines:
+            self.out(line)
+
+    # ---- one order
+
     def _place(self, order: Order, account: Account) -> Result:
         decision = self.gate.check(order, account)
         self._alive()
+        if order.side is Side.BUY and self._alarm():  # B9-B11: buys wait until a person clears it
+            return Result(order, sent=False, reason=LEDGER_ALARM)
         if not decision.approved:
             return Result(order, sent=False, reason=decision.reason)
         coid = order_log.new_client_order_id(self.strategy_name)

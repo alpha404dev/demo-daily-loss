@@ -125,9 +125,110 @@ CREATE OR REPLACE TRIGGER orders_guard BEFORE INSERT OR UPDATE OR DELETE ON orde
     FOR EACH ROW EXECUTE FUNCTION tradebot_orders_guard();
 CREATE OR REPLACE TRIGGER orders_event AFTER INSERT OR UPDATE ON orders
     FOR EACH ROW EXECUTE FUNCTION tradebot_order_event();
+
+-- the ledger (rules/ledger.md): every change of an asset, one row, only ever added
+CREATE TABLE IF NOT EXISTS ledger (
+    id     bigserial PRIMARY KEY,
+    at     timestamptz NOT NULL DEFAULT now(),
+    book   text NOT NULL CHECK (book <> ''),
+    asset  text NOT NULL CHECK (asset <> ''),
+    qty    numeric NOT NULL CHECK (qty <> 0 AND qty > '-Infinity' AND qty < 'Infinity'),
+    kind   text NOT NULL CHECK (kind IN ('fill', 'fee', 'deposit', 'withdrawal', 'allocation', 'opening', 'adjustment')),
+    source text NOT NULL,
+    note   text NOT NULL DEFAULT '',
+    CHECK (kind <> 'adjustment' OR note <> '')
+);
+CREATE INDEX IF NOT EXISTS ledger_book_asset ON ledger (book, asset);
+CREATE UNIQUE INDEX IF NOT EXISTS ledger_one_transfer ON ledger (source) WHERE kind IN ('deposit', 'withdrawal');
+
+-- one row per fill the exchange reported; (symbol, trade id) is the fill's number (B4, B5)
+CREATE TABLE IF NOT EXISTS fills (
+    symbol          text NOT NULL,
+    trade_id        text NOT NULL,
+    client_order_id text,
+    side            text NOT NULL CHECK (side IN ('buy', 'sell')),
+    qty             numeric NOT NULL CHECK (qty > 0 AND qty < 'Infinity'),
+    price           numeric NOT NULL CHECK (price > 0 AND price < 'Infinity'),
+    fee_asset       text NOT NULL,
+    fee_qty         numeric NOT NULL CHECK (fee_qty >= 0 AND fee_qty < 'Infinity'),
+    book            text NOT NULL,
+    at              timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (symbol, trade_id)
+);
+
+-- positions: always the ledger sum. The database refuses any other value (B1).
+CREATE TABLE IF NOT EXISTS strategy_positions (
+    book  text NOT NULL,
+    asset text NOT NULL,
+    qty   numeric NOT NULL,
+    PRIMARY KEY (book, asset)
+);
+CREATE TABLE IF NOT EXISTS account_positions (
+    asset text PRIMARY KEY,
+    qty   numeric NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ledger_alarm (
+    id         smallint PRIMARY KEY CHECK (id = 1),
+    raised     boolean NOT NULL,
+    detail     text NOT NULL DEFAULT '',
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION tradebot_position_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE s numeric;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF TG_TABLE_NAME = 'strategy_positions' THEN
+            SELECT sum(qty) INTO s FROM ledger WHERE book = OLD.book AND asset = OLD.asset;
+        ELSE
+            SELECT sum(qty) INTO s FROM ledger WHERE asset = OLD.asset;
+        END IF;
+        IF s IS NOT NULL THEN
+            RAISE EXCEPTION '部位只能由帳本加出來，不能直接改';
+        END IF;
+        RETURN OLD;
+    END IF;
+    IF TG_TABLE_NAME = 'strategy_positions' THEN
+        SELECT coalesce(sum(qty), 0) INTO s FROM ledger WHERE book = NEW.book AND asset = NEW.asset;
+    ELSE
+        SELECT coalesce(sum(qty), 0) INTO s FROM ledger WHERE asset = NEW.asset;
+    END IF;
+    IF NEW.qty IS DISTINCT FROM s THEN
+        RAISE EXCEPTION '部位只能由帳本加出來，不能直接改';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION tradebot_ledger_to_positions() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO strategy_positions (book, asset, qty)
+        SELECT NEW.book, NEW.asset, sum(qty) FROM ledger WHERE book = NEW.book AND asset = NEW.asset
+        ON CONFLICT (book, asset) DO UPDATE SET qty = EXCLUDED.qty;
+    INSERT INTO account_positions (asset, qty)
+        SELECT NEW.asset, sum(qty) FROM ledger WHERE asset = NEW.asset
+        ON CONFLICT (asset) DO UPDATE SET qty = EXCLUDED.qty;
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION tradebot_no_truncate_positions() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '部位只能由帳本加出來，不能直接改';
+END $$;
+
+CREATE OR REPLACE TRIGGER strategy_positions_guard BEFORE INSERT OR UPDATE OR DELETE ON strategy_positions
+    FOR EACH ROW EXECUTE FUNCTION tradebot_position_guard();
+CREATE OR REPLACE TRIGGER account_positions_guard BEFORE INSERT OR UPDATE OR DELETE ON account_positions
+    FOR EACH ROW EXECUTE FUNCTION tradebot_position_guard();
+CREATE OR REPLACE TRIGGER strategy_positions_no_truncate BEFORE TRUNCATE ON strategy_positions
+    FOR EACH STATEMENT EXECUTE FUNCTION tradebot_no_truncate_positions();
+CREATE OR REPLACE TRIGGER account_positions_no_truncate BEFORE TRUNCATE ON account_positions
+    FOR EACH STATEMENT EXECUTE FUNCTION tradebot_no_truncate_positions();
+CREATE OR REPLACE TRIGGER ledger_to_positions AFTER INSERT ON ledger
+    FOR EACH ROW EXECUTE FUNCTION tradebot_ledger_to_positions();
 """
 
-APPEND_ONLY_TABLES = ["risk_events", "controls", "order_events"]
+APPEND_ONLY_TABLES = ["risk_events", "controls", "order_events", "ledger", "fills"]
 
 
 def _append_only_sql(table: str) -> str:

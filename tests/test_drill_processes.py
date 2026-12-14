@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+from decimal import Decimal
 from pathlib import Path
 
 import psycopg
@@ -199,3 +200,46 @@ def test_drill_database_container_removed_and_recreated_keeps_the_data(tmp_path)
         assert len(exchange_record(log)) == 4
     finally:
         subprocess.run([*compose, "down", "-v"], env=env, capture_output=True, timeout=120)
+
+
+# ---- EP03 part 3-2: the ledger (rules/ledger.md B3, B13)
+
+def ledger_consistent(url):
+    """Positions equal ledger sums in both layers; the layers agree; every fill is whole."""
+    strat = sorted(query(url, "SELECT book, asset, qty FROM strategy_positions WHERE qty <> 0"))
+    sums = sorted(query(url, "SELECT book, asset, sum(qty) FROM ledger GROUP BY 1, 2 HAVING sum(qty) <> 0"))
+    acct = sorted(query(url, "SELECT asset, qty FROM account_positions WHERE qty <> 0"))
+    asums = sorted(query(url, "SELECT asset, sum(qty) FROM ledger GROUP BY 1 HAVING sum(qty) <> 0"))
+    legs = query(url, "SELECT f.trade_id, count(l.id) FROM fills f LEFT JOIN ledger l "
+                      "ON l.source = f.symbol || '#' || f.trade_id GROUP BY 1")
+    orphans = query(url, "SELECT source FROM ledger WHERE kind = 'fill' AND source NOT IN "
+                         "(SELECT symbol || '#' || trade_id FROM fills)")
+    assert strat == sums and acct == asums, (strat, sums, acct, asums)
+    assert all(n == 2 for _, n in legs), legs  # price 50,000, no fee: two legs each
+    assert orphans == []
+
+
+@pytest.mark.parametrize("rep", range(REPEATS))
+def test_drill_killed_in_the_middle_of_writing_a_fill(first_use, tmp_path, rep):
+    """SIGKILL after the first leg of fill N is written, before the rest. The database must hold either
+    the whole fill or none of it; after a restart the books still add up and trading carries on."""
+    url, log = first_use, tmp_path / "exchange.jsonl"
+    n = random.Random(f"mid_fill{rep}").randint(1, 6)
+    killed = run_trader(url, log, "--rounds", "10", "--fills", "--kill-at", f"mid_fill:{n}")
+    assert killed.returncode == -9, killed.stderr + killed.stdout
+    exchange_fills = [json.loads(x) for x in Path(f"{log}.fills").read_text(encoding="utf-8").splitlines()]
+    recorded = [t for (t,) in query(url, "SELECT trade_id FROM fills ORDER BY at")]
+    assert len(recorded) == n - 1  # fills 1..N-1 are in; fill N is not there at all
+    assert recorded == [f["trade_id"] for f in exchange_fills[: n - 1]]
+    assert query(url, "SELECT count(*) FROM ledger WHERE source = %s", [f"BTCUSDT#{exchange_fills[n - 1]['trade_id']}"]) == [(0,)]
+    ledger_consistent(url)
+    assert query(url, "SELECT qty FROM strategy_positions WHERE book = 'ma_cross' AND asset = 'BTC'") == \
+        ([(Decimal("0.01") * (n - 1),)] if n > 1 else [])
+
+    again = run_trader(url, log, "--rounds", "6", "--fills", "--takeover-wait", "0.3")
+    assert again.returncode == 0, again.stderr + again.stdout
+    ledger_consistent(url)
+    after = [t for (t,) in query(url, "SELECT trade_id FROM fills")]
+    assert len(after) > len(recorded), "fills are recorded again after the restart"
+    lost = {f["trade_id"] for f in exchange_fills} - set(after)
+    assert exchange_fills[n - 1]["trade_id"] in lost  # known limit (B3): not fetched again until EP07/EP08

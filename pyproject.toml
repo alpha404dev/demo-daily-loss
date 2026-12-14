@@ -31,11 +31,13 @@ forbidden_modules = ["tradebot.exchange", "tradebot.engine"]
 name = "only the engine may use the exchange client"
 type = "forbidden"
 source_modules = ["tradebot.strategy", "tradebot.risk", "tradebot.account", "tradebot.orders", "tradebot.state", "tradebot.resume",
-                  "tradebot.db", "tradebot.order_log", "tradebot.import_json"]
+                  "tradebot.db", "tradebot.order_log", "tradebot.import_json", "tradebot.ledger", "tradebot.allocate",
+                  "tradebot.clear_alarm"]
 forbidden_modules = ["tradebot.exchange"]
 
 [[tool.importlinter.contracts]]
 name = "strategy never touches the database (records, orders, ledger)"
 type = "forbidden"
 source_modules = ["tradebot.strategy"]
-forbidden_modules = ["tradebot.db", "tradebot.state", "tradebot.order_log", "tradebot.resume", "tradebot.import_json", "psycopg"]
+forbidden_modules = ["tradebot.db", "tradebot.state", "tradebot.order_log", "tradebot.resume", "tradebot.import_json",
+                     "tradebot.ledger", "tradebot.allocate", "tradebot.clear_alarm", "psycopg"]
