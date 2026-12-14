@@ -116,3 +116,24 @@ def test_B2_F6_usdt_leg_is_exactly_qty_times_price(desk):
     run(d, when=at(0, 9))
     [(leg,)] = query(d.url, "SELECT qty FROM ledger WHERE source = 'BTCUSDT#900' AND asset = 'USDT'")
     assert leg == D("-999.99999999999999999999999999999")  # 32 significant digits: 28-digit rounding would change it
+
+
+def test_B19_F4_an_unexpected_error_while_applying_an_instruction_never_crashes_a_round(desk, monkeypatch):
+    """The outer guard: whatever goes wrong inside one instruction (here a planted bug), the instruction is
+    used up with a notice and the round carries on. (Found missing by break-it: the bad values above are
+    already stopped earlier, so they never reached this guard.)"""
+    from tradebot import ledger
+
+    d = desk(USDT=10_000)
+
+    def boom(conn, control_id, payload):
+        raise RuntimeError("planted bug")
+
+    monkeypatch.setattr(ledger, "_allocate", boom)
+    assert allocate_cmd.main(["ma_cross", "USDT", "1000"]) == 0
+    [r] = run(d, B_BUY, when=at(0, 9))
+    assert r.sent is True
+    assert query(d.url, "SELECT count(*) FROM risk_events WHERE kind = '指令執行不了，已略過'")[0][0] == 1
+    [r] = run(d, B_BUY, when=at(0, 10))  # used up: not retried, no second notice
+    assert r.sent is True
+    assert query(d.url, "SELECT count(*) FROM risk_events WHERE kind = '指令執行不了，已略過'")[0][0] == 1

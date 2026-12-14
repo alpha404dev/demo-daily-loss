@@ -1,0 +1,112 @@
+| Row | Break | Tests that went red | Result |
+| --- | --- | --- | --- |
+| R1 | 上限設成 2%（太早停） | R1, R11, R14, R2, R24 | caught |
+| R2 | 上限設成 2.99%（差一點就停） | R2 | caught |
+| R3 | 剛好 3% 不算（>= 改成 >） | R10, R12, R13, R14, R15, R22, R23, R3, R5, R6, R7, R8, R9 | caught |
+| R4 | 完全不觸發停止 | R10, R12, R13, R14, R15, R22, R23, R3, R4, R5, R6, R7, R8, R9 | caught |
+| R5 | 帳面虧損不算（只算現金） | R16, R18, R5 | caught |
+| R6 | 停止後連賣出也擋 | R17, R19, R6 | caught |
+| R7 | 停止後不再擋買 | R10, R12, R13, R14, R15, R23, R3, R4, R5, R7, R8, R9 | caught |
+| R8 | 價格回到 3% 以內就自動恢復 | R10, R12, R13, R14, R15, R23, R3, R4, R5, R8, R9 | caught |
+| R9 | 換日自動恢復 | R13, R9 | caught |
+| R10 | 恢復指令被忽略（交易程式不讀指令表） | R1, R10, R11, R12, R13, R14, R15, R16, R18, R19, R2, R20, R22, R23, R24, R3, R4, R5, R6, R7, R8, R9 | caught |
+| R11 | 換日不重算基準（沿用昨天） | R11, R24 | caught |
+| R12 | 停損金額只算一次就一直沿用（換日後仍用 10,000 × 3% = 300） | R12, R2, R23 | caught |
+| R13 | 用台灣時間 00:00 換日，不是 08:00 | R13 | caught |
+| R14 | 重開機後把重開那一刻當新基準 | R10, R14 | caught |
+| R15 | 重開機後忘記停止狀態 | R15, R7, R9 | caught |
+| R16 | 抓不到價格當成 0 元 | R16, R18 | caught |
+| R17 | 資料不足時連賣出也擋 | R17 | caught |
+| R18 | 資料不足就直接進入停止狀態 | R16, R18 | caught |
+| R19 | 記錄讀不到就當成全新開始 | R19 | caught |
+| R20 | 只要不是賺錢就擋 | R1, R10, R11, R12, R13, R14, R15, R16, R18, R19, R2, R20, R22, R23, R24, R3, R4, R5, R6, R7, R8, R9 | caught |
+| R22 | 恢復後沿用原本的基準 | R1, R10, R11, R12, R13, R14, R15, R16, R18, R19, R2, R20, R22, R23, R24, R3, R4, R5, R6, R7, R8, R9 | caught |
+| R23 | 恢復後的新基準沒存下來（每次都拿現值當基準，永遠不會再停） | R10, R13, R14, R15, R19, R22, R23, R3, R4, R5, R6, R7, R8, R9 | caught |
+| R24 | 08:00 沒在跑時沿用昨天基準 | R11, R24 | caught |
+| R15 | 兩個程式同時讀寫記錄時不上鎖（後寫的蓋掉停止狀態） | R15 | caught |
+| R19 | 記錄內容不檢查（負數、NaN 也接受） | R19 | caught |
+| R9 | 記錄寫不進去時蓋過「已停止」 | R9 | caught |
+| R2 | 用 28 位精度計算（會四捨五入） | R2 | caught |
+| 引擎 | 引擎不再於每輪結束看帳戶（沒買單時不會觸發停止） | drill_clock_jumps_ba, drill_record_deleted, drill_resume_lands_w, drill_resume_racing_, engine_never_sends_a | caught |
+| 引擎 | 引擎不經風控直接送單 | drill_clock_jumps_ba, drill_disk_full_at_t, drill_exchange_timeo, drill_record_damaged, drill_record_deleted, drill_resume_lands_w, drill_resume_racing_, engine_never_sends_a | caught |
+| M2 | 啟動時把停止狀態清掉 | M2, M4 | caught |
+| M3 | 重開後不換日（一直用第一天的基準） | M3 | caught |
+| M4 | 搬家時把「已停止」弄丟 | M4 | caught |
+| M5 | 搬家時蓋掉資料庫已有的記錄 | none | MISSED |
+| M6 | 恢復指令直接改記錄，不經指令表 | M11, M13, M14, M15, M2, M3, M5, M6, M7, M8, M9, card17 | caught |
+| M7 | 斷線重連後沒有重新拿交易程式鎖 | M7 | caught |
+| M7 | 資料庫斷線時照樣送單（不檢查連線） | M12, M7 | caught |
+| M8 | 拿不到鎖也照樣開始交易 | M8 | caught |
+| M9 | 等待中的程式只試一次就放棄 | M8, M9 | caught |
+| M10 | 沒有「啟動中」：還沒啟動就自己開始下單 | M10 | caught |
+| M11 | 先送出，再記下來 | M11, M12, M13, M14, card17 | caught |
+| M12 | 記不下來也照送 | M12 | caught |
+| M13 | 重開時不把沒走完的單標成待查 | M13, M15 | caught |
+| M14 | 沒回應就自動重送一次 | M14 | caught |
+| M14 | 沒回應當成已送出 | M14 | caught |
+| M15 | 待查的單擋住所有新買單（限制被悄悄改掉） | M15, M9, card17 | caught |
+| R8 | 停止寫進去但還沒 commit 就當成已存（斷線時忘記停止，F1） | R8 | caught |
+| M4 | 搬家前下的恢復指令仍會執行（F3） | M4 | caught |
+| M5 | 交易程式在跑時，已有記錄卻印別的訊息（F5） | M5 | caught |
+| M11 | 交易所訂單編號是數字時，已送出記不上去（F6） | M11 | caught |
+| M14 | 送單沒有 10 秒期限（F4） | M14 | caught |
+| 紅牌17 | 接手時不等在路上的單（F2） | M9, card17 | caught |
+| 永遠：先記再送 | 先送出，再記下來（同 M11，看隨機情境抓不抓得到） | inv_trader_memory_al | caught |
+| 絕不：重開解除停止 | 啟動時把停止狀態清掉（同 M2） | inv_trader_memory_al | caught |
+| 絕不：待查自動重送 | 重開時把待查的單再送一次 | inv_trader_memory_al | caught |
+| B1 | 資料庫不再擋直接改部位 | B1 | caught |
+| B2 | 手續費記到未分配，不記在下單的策略 | B14, B2, B6, B7 | caught |
+| B3 | 成交的第一條腿用另一條連線先寫（不在同一個交易裡） | B3 | caught |
+| B4 | 不檢查成交編號（重複的成交再記一次） | B4, B5 | caught |
+| B5 | 同編號內容不同時不通知 | B5 | caught |
+| B6 | 帳本可以被改、被刪 | B6 | caught |
+| B7 | 分配只加給策略，沒從未分配扣 | B18, B7 | caught |
+| B8 | 每次啟動都記一次起始餘額 | B13, B3, B4, B8 | caught |
+| B9 | 帳本異常時照樣放行買單 | B10, B11, B17, B9 | caught |
+| B9 | 帳本異常時連賣單也擋 | B9 | caught |
+| B10 | 負數消失就自動解除帳本異常 | B10 | caught |
+| B11 | 只看整個帳戶有沒有負數，不看各策略 | B10, B11, B16, B17, B9 | caught |
+| B12 | 找不到訂單的成交直接丟掉 | B12 | caught |
+| B13 | 重開時把已全部成交的單也標成待查 | B13, B14, B4 | caught |
+| B14 | 啟動時不檢查部位跟帳本對不對得上 | B14 | caught |
+| B15 | 每日虧損照舊用外面傳進來的帳戶快照 | B1, B11, B13, B14, B15, B16, B2, B3, B4, B5, B6, B7 | caught |
+| B16 | 解除帳本異常的指令被忽略 | B16, B17 | caught |
+| B17 | 還有負數也解除 | B17 | caught |
+| B18 | 同一筆分配指令每次檢查都再分一次 | B10, B16, B17, B18, B2, B4, B5, B7, B9 | caught |
+| B19 | 未分配不夠也照分 | B19 | caught |
+| 永遠：部位＝帳本 | 部位只在新增那一筆時加上數量（同一筆成交多條腿時會算錯） | inv_ledger_always_ne | caught |
+| 絕不：負數時放行買單 | 帳本異常時照樣放行買單（同 B9） | inv_ledger_always_ne | caught |
+| 絕不：異常自己解除 | 負數消失就自動解除（同 B10） | inv_ledger_always_ne | caught |
+| 絕不：一筆成交只寫一部分 | 成交的第一條腿用另一條連線先寫（同 B3） | inv_ledger_always_ne | caught |
+| 故障演練：寫到一半被 kill -9 | 成交的第一條腿用另一條連線先寫（同 B3，用真程序看） | drill_killed_in_the_ | caught |
+| R26 | 不管入出金（調整後基準＝當日基準） | R26, R27, R28, R29, R31, inv_transfers_never_ | caught |
+| R27 | 門檻用當日基準算、虧損用調整後基準算（兩個基準混用） | R27, inv_transfers_never_ | caught |
+| R28 | 只算入金，出金漏算（提款又被當成虧損） | R26, R27, R28, R31, inv_transfers_never_ | caught |
+| R29 | 只算出金，入金漏算（入金蓋掉虧損） | R29, inv_transfers_never_ | caught |
+| R30 | 記下新基準時沒有記帳本位置（之前的入出金再算一次） | R30, inv_transfers_never_ | caught |
+| R31 | 調整後基準是 0 也照算 | R31 | caught |
+| R32 | 分配的策略那一腿記成入金 | R32 | caught |
+| R26 | 入出金方向弄反（提款當成入金） | R26, R27, R28, R29, R31, inv_transfers_never_ | caught |
+| R26 | 入出金用今天的價格換算，不是入帳當時的價格（F1、F2） | R26, R29 | caught |
+| R29 | 記錄沒有帳本位置時，從現在開始算（猜）（F3） | R29 | caught |
+| B19 | 看不懂的指令讓整輪當掉（F4） | none | MISSED |
+| B9 | 資料庫暫時出錯時，成交回報就丟掉（F5） | B9 | caught |
+| B9 | 永遠記不進去的成交只通知、不擋買（F5） | B9 | caught |
+| B2 | 金額用 28 位精度（會四捨五入）（F6） | B2 | caught |
+| 永遠：入出金不改虧損金額 | 不管入出金（同 R26，看隨機情境抓不抓得到） | R26, R27, R28, R29, R31, inv_transfers_never_ | caught |
+
+94 breaks, 92 caught, 2 missed
+uv run python tools/break_it.py  786.69s user 114.79s system 31% cpu 47:00.31 total
+
+## 第一輪漏掉的 2 個，補強後重跑（2026-12-15 03:05）
+
+- M5：壞法本身只拿掉兩道檢查中的一道，另一道照樣擋住，所以系統其實沒被弄壞。改成兩道都拿掉。
+- B19（F4）：測試用的壞數量在更早的地方就被擋下，碰不到外層保護。補了 test_B19_F4_an_unexpected_error_while_applying_an_instruction_never_crashes_a_round。
+
+| Row | Break | Tests that went red | Result |
+| --- | --- | --- | --- |
+| M5 | 搬家時蓋掉資料庫已有的記錄（兩道檢查都拿掉） | M5 | caught |
+| M5 | 交易程式在跑時，已有記錄卻印別的訊息（F5） | M5 | caught |
+| B19 | 未分配不夠也照分 | B19 | caught |
+| B19 | 看不懂的指令讓整輪當掉（F4） | B19 | caught |
+4 breaks, 4 caught, 0 missed
