@@ -47,6 +47,16 @@ CREATE TABLE IF NOT EXISTS risk_state (
     updated_at timestamptz NOT NULL DEFAULT now(),
     CHECK ((day IS NULL) = (baseline IS NULL))
 );
+-- the last ledger row already reflected in the baseline: deposits and withdrawals after it adjust the
+-- baseline (rules/daily-loss.md R26-R32)
+-- (only when missing: ALTER TABLE takes the strongest lock even when there is nothing to add, and would make
+-- the resume command wait behind a trading program that is reading the record)
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = current_schema() AND table_name = 'risk_state' AND column_name = 'ledger_mark') THEN
+        ALTER TABLE risk_state ADD COLUMN ledger_mark bigint CHECK (ledger_mark IS NULL OR ledger_mark >= 0);
+    END IF;
+END $$;
 
 -- every change of risk_state, every applied control, every notice (只能新增)
 CREATE TABLE IF NOT EXISTS risk_events (
@@ -136,7 +146,10 @@ CREATE TABLE IF NOT EXISTS ledger (
     kind   text NOT NULL CHECK (kind IN ('fill', 'fee', 'deposit', 'withdrawal', 'allocation', 'opening', 'adjustment')),
     source text NOT NULL,
     note   text NOT NULL DEFAULT '',
-    CHECK (kind <> 'adjustment' OR note <> '')
+    -- deposits and withdrawals: their USDT value at the price when recorded (R26-R32); NULL = no price then
+    value_usdt numeric CHECK (value_usdt IS NULL OR (value_usdt > '-Infinity' AND value_usdt < 'Infinity')),
+    CHECK (kind <> 'adjustment' OR note <> ''),
+    CHECK (value_usdt IS NULL OR kind IN ('deposit', 'withdrawal'))
 );
 CREATE INDEX IF NOT EXISTS ledger_book_asset ON ledger (book, asset);
 CREATE UNIQUE INDEX IF NOT EXISTS ledger_one_transfer ON ledger (source) WHERE kind IN ('deposit', 'withdrawal');

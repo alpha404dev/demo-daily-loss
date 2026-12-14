@@ -40,7 +40,8 @@ def main(argv: list[str] | None = None) -> int:
                 if conn.execute("SELECT 1 FROM risk_state WHERE id = 1 FOR UPDATE").fetchall():
                     print("資料庫已有記錄，沒有搬")
                     return 1
-                conn.execute("INSERT INTO risk_state (id, day, baseline, stopped) VALUES (1, %s, %s, %s)",
+                conn.execute("INSERT INTO risk_state (id, day, baseline, stopped, ledger_mark) "
+                             "VALUES (1, %s, %s, %s, (SELECT coalesce(max(id), 0) FROM ledger))",
                              [state.day, state.baseline, state.stopped])
                 conn.execute("INSERT INTO risk_events (kind, detail, day, baseline, stopped) VALUES ('搬家', %s, %s, %s, %s)",
                              [f"從 {args.record} 搬進資料庫", state.day, state.baseline, state.stopped])

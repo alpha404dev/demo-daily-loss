@@ -175,7 +175,7 @@ class Trader:
         results: list[Result] = []
         try:
             self._alive()
-            self._book_keeping()
+            self._book_keeping(account.prices)
             account = self._ledger_account(account)  # B15: holdings from the ledger, prices from outside
             for order in orders:
                 results.append(self._place(order, account))
@@ -188,7 +188,7 @@ class Trader:
 
     # ---- the ledger
 
-    def _book_keeping(self) -> None:
+    def _book_keeping(self, prices: dict) -> None:
         """Record what the exchange reported, apply people's instructions, raise the alarm on a negative."""
         try:
             self._inbox += list(self.exchange.take_events())
@@ -200,18 +200,24 @@ class Trader:
                 if isinstance(event, ledger.Fill):
                     lines = ledger.record_fill(self.conn, event)
                 else:
-                    lines = ledger.record_transfer(self.conn, event)
+                    lines = ledger.record_transfer(self.conn, event, prices)
+            except psycopg.OperationalError as e:
+                # connection lost, disk full, cancelled, deadlock...: keep it and try again next round (review F5)
+                self._alive()
+                self._print([self._quiet_notice("回報這一輪記不下來，下一輪再試", f"{event!r}：{e!r}")])
+                break
             except (psycopg.Error, ValueError, ArithmeticError) as e:
-                self._alive()  # connection lost: keep the event for the next round
-                lines = [self._quiet_notice("回報記不下來", f"{event!r}：{e!r}")]
+                # can never be written as reported: the ledger now misses it, so block buys until a person looks
+                self._alive()
+                lines = ledger.raise_alarm(self.conn, f"交易所的回報記不進帳本：{event!r}：{e!r}")
             self._inbox.pop(0)
             self._print(lines)
         try:
             self._print(ledger.apply_controls(self.conn))
             self._print(ledger.check_alarm(self.conn))
-        except psycopg.Error:
+        except psycopg.Error as e:  # a passing database error: try again next round, never crash the round
             self._alive()
-            raise
+            self._print([self._quiet_notice("帳本檢查這一輪做不完，下一輪再試", repr(e))])
 
     def _ledger_account(self, market: Account) -> Account:
         layer = ledger.account_layer(self.conn)

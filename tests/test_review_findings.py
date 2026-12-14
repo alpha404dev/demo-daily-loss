@@ -48,9 +48,11 @@ def write(url, day, baseline, stopped, drop_checks=False) -> None:
         # the pending first-use resume would repair what we write: mark it applied
         conn.execute("INSERT INTO risk_events (kind, control_id) SELECT 'test', id FROM controls "
                      "WHERE id NOT IN (SELECT control_id FROM risk_events WHERE control_id IS NOT NULL)")
-        conn.execute("INSERT INTO risk_state (id, day, baseline, stopped) VALUES (1, %s, %s, %s) "
-                     "ON CONFLICT (id) DO UPDATE SET day = EXCLUDED.day, baseline = EXCLUDED.baseline, stopped = EXCLUDED.stopped",
-                     [day, baseline, stopped])
+        # since EP03 part 3-3 a record the program writes always carries its ledger position (empty ledger: 0)
+        conn.execute("INSERT INTO risk_state (id, day, baseline, stopped, ledger_mark) VALUES (1, %s, %s, %s, %s) "
+                     "ON CONFLICT (id) DO UPDATE SET day = EXCLUDED.day, baseline = EXCLUDED.baseline, "
+                     "stopped = EXCLUDED.stopped, ledger_mark = EXCLUDED.ledger_mark",
+                     [day, baseline, stopped, None if day is None else 0])
 
 
 def gate_on(url, store_cls=PgStateStore) -> RiskGate:

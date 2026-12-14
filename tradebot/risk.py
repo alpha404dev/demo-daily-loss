@@ -83,16 +83,25 @@ class RiskGate:
         data_ok = day is not None and value is not None
 
         if data_ok and (new.day is None or day > new.day):
-            # first full reading of a new day (R11, R24) or after a resume/first use (R22)
-            new = replace(new, day=day, baseline=value)
+            # first full reading of a new day (R11, R24) or after a resume/first use (R22); every deposit and
+            # withdrawal up to now is already in this value (R30)
+            new = replace(new, day=day, baseline=value, mark=self._store.ledger_mark())
         elif data_ok and day < new.day:
             data_ok = False  # the clock went backwards: treat as bad data
+        if data_ok and new.mark is None:
+            # a baseline without its ledger position (a record from before EP03 part 3-3): which deposits and
+            # withdrawals it already contains is unknown, so do not guess; data is missing until the next
+            # baseline (a new day or a resume) - review finding F3
+            data_ok = False
 
-        if data_ok and new.baseline is not None and new.baseline <= 0:
-            data_ok = False  # a loss percentage of nothing cannot be computed
+        adjusted = None
+        if data_ok:
+            adjusted = _adjusted_baseline(new.baseline, self._store.transfers_since(new.mark))
+        if adjusted is None or adjusted <= 0:
+            data_ok = False  # a loss percentage of nothing cannot be computed (R31)
 
         newly_stopped = False
-        reached = _loss_reaches_limit(new.baseline, value) if data_ok else None
+        reached = _loss_reaches_limit(adjusted, value) if data_ok else None
         if reached is None:
             data_ok = False  # loss could not be computed exactly (absurd figures)
         if data_ok and not new.stopped and reached:
@@ -143,6 +152,18 @@ def _loss_reaches_limit(baseline: Decimal, value: Decimal) -> bool | None:
         with _exact_context():
             return baseline - value >= DAILY_LOSS_LIMIT * baseline
     except ArithmeticError:
+        return None
+
+
+def _adjusted_baseline(baseline: Decimal, transfers: Decimal | None) -> Decimal | None:
+    """Today's baseline plus deposits minus withdrawals written after it (R26-R32), each valued when it was
+    recorded. None if one of them had no price then."""
+    if transfers is None:
+        return None
+    try:
+        with _exact_context():
+            return _exact(baseline) + _exact(transfers)
+    except (TypeError, ValueError, ArithmeticError):
         return None
 
 

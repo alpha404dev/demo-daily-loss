@@ -77,15 +77,16 @@ def _exact(x) -> Decimal:
 
 def _mul(a: Decimal, b: Decimal) -> Decimal:
     with localcontext() as ctx:
-        ctx.prec = 200
+        ctx.prec = 400
         return a * b
 
 
-def _add(conn: psycopg.Connection, book: str, asset: str, qty: Decimal, kind: str, source: str, note: str = "") -> None:
+def _add(conn: psycopg.Connection, book: str, asset: str, qty: Decimal, kind: str, source: str, note: str = "",
+         value_usdt: Decimal | None = None) -> None:
     if qty == 0:
         return
-    conn.execute("INSERT INTO ledger (book, asset, qty, kind, source, note) VALUES (%s, %s, %s, %s, %s, %s)",
-                 [book, asset, qty, kind, source, note])
+    conn.execute("INSERT INTO ledger (book, asset, qty, kind, source, note, value_usdt) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                 [book, asset, qty, kind, source, note, value_usdt])
 
 
 def _event(conn: psycopg.Connection, kind: str, detail: str = "", control_id: int | None = None) -> str:
@@ -108,6 +109,15 @@ def record_opening_once(conn: psycopg.Connection, balances: Callable[[], dict]) 
         detail = "、".join(f"{a} {show(q)}" for a, q in sorted(found.items()) if q) or "沒有任何資產"
         conn.execute("INSERT INTO risk_events (kind, detail) VALUES ('起始餘額', %s)", [detail])
     return [f"第一次啟動，記下起始餘額：{detail}"]
+
+
+def raise_alarm(conn: psycopg.Connection, detail: str) -> list[str]:
+    """Something is missing from the ledger: block buys until a person clears it (as for a negative)."""
+    with conn.transaction():
+        conn.execute("INSERT INTO ledger_alarm (id, raised, detail) VALUES (1, true, %s) "
+                     "ON CONFLICT (id) DO UPDATE SET raised = true, detail = EXCLUDED.detail, updated_at = now()",
+                     [detail])
+        return [_event(conn, ALARM, detail)]
 
 
 # ---- fills (B2-B5, B9, B11, B12)
@@ -138,10 +148,13 @@ def record_fill(conn: psycopg.Connection, f: Fill) -> list[str]:
             [f.symbol, f.trade_id, f.client_order_id, f.side.value, qty, price, f.fee_asset, fee, book])
         sign = 1 if f.side is Side.BUY else -1
         source = f"{f.symbol}#{f.trade_id}"
-        _add(conn, book, base, sign * qty, "fill", source)
+        with localcontext() as ctx:
+            ctx.prec = 400  # exact: never rounded to 28 digits (review finding F6)
+            base_leg, quote_leg, fee_leg = sign * qty, -sign * (qty * price), -fee
+        _add(conn, book, base, base_leg, "fill", source)
         _between_legs()
-        _add(conn, book, quote, -sign * _mul(qty, price), "fill", source)
-        _add(conn, book, f.fee_asset, -fee, "fee", source)
+        _add(conn, book, quote, quote_leg, "fill", source)
+        _add(conn, book, f.fee_asset, fee_leg, "fee", source)
         if order:
             [(filled,)] = conn.execute("SELECT sum(qty) FROM fills WHERE client_order_id = %s",
                                        [f.client_order_id]).fetchall()
@@ -156,15 +169,32 @@ def record_fill(conn: psycopg.Connection, f: Fill) -> list[str]:
 
 # ---- deposits and withdrawals (recorded under 'unallocated')
 
-def record_transfer(conn: psycopg.Connection, t: Transfer) -> list[str]:
+def transfer_value(asset: str, qty: Decimal, prices: dict) -> Decimal | None:
+    """The transfer's USDT value at today's price, fixed when it is recorded (review findings F1, F2): a coin
+    that has left cannot lose money for the account, and a coin that came in counts its own losses."""
+    if asset in QUOTES:
+        return qty
+    price = prices.get(f"{asset}USDT")
+    try:
+        p = _exact(price)
+    except (TypeError, ValueError, ArithmeticError):
+        return None
+    return _mul(qty, p) if p > 0 else None
+
+
+def record_transfer(conn: psycopg.Connection, t: Transfer, prices: dict | None = None) -> list[str]:
     qty = _exact(t.qty)
     kind = "deposit" if qty > 0 else "withdrawal"
+    value = transfer_value(t.asset, qty, prices or {})
     with conn.transaction():
         if conn.execute("SELECT 1 FROM ledger WHERE kind IN ('deposit', 'withdrawal') AND source = %s",
                         [f"transfer:{t.transfer_id}"]).fetchall():
             return []
-        _add(conn, UNALLOCATED, t.asset, qty, kind, f"transfer:{t.transfer_id}")
-    return [f"{'入金' if qty > 0 else '出金'} {t.asset} {show(abs(qty))}"]
+        _add(conn, UNALLOCATED, t.asset, qty, kind, f"transfer:{t.transfer_id}", value_usdt=value)
+        lines = [f"{'入金' if qty > 0 else '出金'} {t.asset} {show(abs(qty))}"]
+        if value is None:
+            lines.append(_event(conn, "入出金沒有價格", f"{t.asset} {show(qty)}：今天的虧損 % 算不出來，買單先擋（資料不足）"))
+    return lines
 
 
 def adjust(conn: psycopg.Connection, book: str, asset: str, qty, reason: str) -> None:
@@ -247,11 +277,17 @@ def apply_controls(conn: psycopg.Connection) -> list[str]:
         "SELECT c.id, c.kind, c.payload FROM controls c WHERE c.kind IN ('allocate', 'clear_alarm') "
         "AND NOT EXISTS (SELECT 1 FROM risk_events e WHERE e.control_id = c.id) ORDER BY c.id").fetchall()
     for control_id, kind, payload in pending:
-        with conn.transaction():
-            if kind == "allocate":
-                lines += _allocate(conn, control_id, payload)
-            else:
-                lines += _clear_alarm(conn, control_id)
+        try:
+            with conn.transaction():
+                if kind == "allocate":
+                    lines += _allocate(conn, control_id, payload)
+                else:
+                    lines += _clear_alarm(conn, control_id)
+        except psycopg.OperationalError:
+            raise  # the connection or the server: try again next round
+        except Exception as e:  # noqa: BLE001 - bad instruction: use it up with a notice (review finding F4)
+            with conn.transaction():
+                lines.append(_event(conn, "指令執行不了，已略過", f"第 {control_id} 號 {kind}：{e!r}", control_id))
     return lines
 
 
@@ -262,6 +298,8 @@ def parse_allocation(book: str, asset: str, qty: str) -> tuple[str, str, Decimal
         raise ValueError(f"數量看不懂：{qty!r}") from e
     if not amount.is_finite() or amount <= 0:
         raise ValueError("數量要大於 0")
+    if not Decimal("1e-18") <= amount < Decimal("1e15") or len(amount.as_tuple().digits) > 34:
+        raise ValueError("數量不合理（要在 0.000000000000000001 到 1,000,000,000,000,000 之間，最多 34 位數）")
     if not book or book == UNALLOCATED:
         raise ValueError(f"要分給一個策略，不能是 {UNALLOCATED}")
     if not asset or not asset.isalnum():
@@ -270,7 +308,9 @@ def parse_allocation(book: str, asset: str, qty: str) -> tuple[str, str, Decimal
 
 
 def _allocate(conn: psycopg.Connection, control_id: int, payload) -> list[str]:
-    data = payload if isinstance(payload, dict) else json.loads(payload)
+    data = payload if isinstance(payload, dict) else json.loads(payload) if isinstance(payload, str) else None
+    if not isinstance(data, dict):
+        return [_event(conn, "分配指令看不懂，沒有分配", f"內容不是一組設定：{payload!r}", control_id)]
     try:
         book, asset, amount = parse_allocation(str(data.get("book", "")), str(data.get("asset", "")),
                                                str(data.get("qty", "")))

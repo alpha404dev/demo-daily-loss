@@ -31,6 +31,14 @@ INV = ["tests/test_daily_loss_invariants.py"]
 TMI = ["tests/test_trader_memory_invariants.py"]
 REV = ["tests/test_review_findings_ep03.py"]
 OL = "tradebot/order_log.py"
+L = "tradebot/ledger.py"
+D = "tradebot/db.py"
+LG = ["tests/test_ledger_rules.py"]
+LGI = ["tests/test_ledger_invariants.py"]
+PDRILL = ["tests/test_drill_processes.py::test_drill_killed_in_the_middle_of_writing_a_fill"]
+TR = ["tests/test_daily_loss_transfers.py"]
+TRI = ["tests/test_daily_loss_transfers.py"]
+RV2 = ["tests/test_review_findings_ep03_32_33.py"]
 
 # (row, break in plain words, [(file, exact old text, new text)], test-name prefixes that must go red, test files)
 BREAKS = [
@@ -45,11 +53,11 @@ BREAKS = [
     ("R8", "價格回到 3% 以內就自動恢復", [(R, "        newly_stopped = False\n",
      "        if data_ok and new.stopped and new.baseline - value < DAILY_LOSS_LIMIT * new.baseline:\n"
      "            new = replace(new, stopped=False); was_stopped = False\n        newly_stopped = False\n")], ["R8"], DL),
-    ("R9", "換日自動恢復", [(R, "new = replace(new, day=day, baseline=value)", "new = replace(new, day=day, baseline=value, stopped=False); was_stopped = False")], ["R9"], DL),
+    ("R9", "換日自動恢復", [(R, "new = replace(new, day=day, baseline=value, mark=self._store.ledger_mark())", "new = replace(new, day=day, baseline=value, mark=self._store.ledger_mark(), stopped=False); was_stopped = False")], ["R9"], DL),
     ("R10", "恢復指令被忽略（交易程式不讀指令表）", [(R, "            resumes = self._store.pending_resumes()\n", "            resumes = ()\n")], ["R10"], DL),
-    ("R11", "換日不重算基準（沿用昨天）", [(R, "new = replace(new, day=day, baseline=value)", "new = replace(new, day=day, baseline=new.baseline if new.baseline is not None else value)")], ["R11", "R24"], DL),
-    ("R12", "停損金額只算一次就一直沿用（換日後仍用 10,000 × 3% = 300）", [(R, "reached = _loss_reaches_limit(new.baseline, value) if data_ok else None",
-     "reached = (new.baseline - value >= self.__dict__.setdefault('_amount', DAILY_LOSS_LIMIT * new.baseline)) if data_ok else None")], ["R12"], DL),
+    ("R11", "換日不重算基準（沿用昨天）", [(R, "new = replace(new, day=day, baseline=value, mark=self._store.ledger_mark())", "new = replace(new, day=day, baseline=new.baseline if new.baseline is not None else value, mark=self._store.ledger_mark())")], ["R11", "R24"], DL),
+    ("R12", "停損金額只算一次就一直沿用（換日後仍用 10,000 × 3% = 300）", [(R, "reached = _loss_reaches_limit(adjusted, value) if data_ok else None",
+     "reached = (adjusted - value >= self.__dict__.setdefault('_amount', DAILY_LOSS_LIMIT * adjusted)) if data_ok else None")], ["R12"], DL),
     ("R13", "用台灣時間 00:00 換日，不是 08:00", [(R, "return now.astimezone(timezone.utc).date()", "return now.date()")], ["R13"], DL),
     ("R14", "重開機後把重開那一刻當新基準", [(R, "        self._unsaved_stop = False  # a stop", "        self._fresh = True\n        self._unsaved_stop = False  # a stop"),
      (R, "        was_stopped = state.stopped or self._unsaved_stop\n",
@@ -65,12 +73,11 @@ BREAKS = [
     ("R19", "記錄讀不到就當成全新開始", [(R, "            except StateUnreadable:\n                return NO_RECORD\n",
      "            except StateUnreadable:\n                state = DailyState(day=None, baseline=None, stopped=False)\n")], ["R19"], DL),
     ("R20", "只要不是賺錢就擋", [(R, 'Decimal("0.03")', 'Decimal("0")')], ["R20"], DL),
-    ("R21", "剛好 3% 不算（>= 改成 >），提款例子也不再停", [(R, "baseline - value >= DAILY_LOSS_LIMIT", "baseline - value > DAILY_LOSS_LIMIT")], ["R21"], DL),
     ("R22", "恢復後沿用原本的基準", [(R, "            state = DailyState(day=None, baseline=None, stopped=False)\n            self._unsaved_stop = False\n",
      "            state = replace(self._store.load(), stopped=False)\n            self._unsaved_stop = False\n")], ["R22"], DL),
     ("R23", "恢復後的新基準沒存下來（每次都拿現值當基準，永遠不會再停）", [(R, "                self._store.save(new, applied_controls=resumes)\n",
      "                self._store.save(replace(new, day=None, baseline=None) if resumes else new, applied_controls=resumes)\n")], ["R23"], DL),
-    ("R24", "08:00 沒在跑時沿用昨天基準", [(R, "new = replace(new, day=day, baseline=value)", "new = replace(new, day=day, baseline=new.baseline if new.baseline is not None else value)")], ["R24"], DL),
+    ("R24", "08:00 沒在跑時沿用昨天基準", [(R, "new = replace(new, day=day, baseline=value, mark=self._store.ledger_mark())", "new = replace(new, day=day, baseline=new.baseline if new.baseline is not None else value, mark=self._store.ledger_mark())")], ["R24"], DL),
     ("R15", "兩個程式同時讀寫記錄時不上鎖（後寫的蓋掉停止狀態）", [(ST, '            conn.execute("SELECT pg_advisory_xact_lock(%s)", [db.RISK_LOCK])\n', "")], ["R15", "drill_two_gates"], DL + DRILL),
     ("R19", "記錄內容不檢查（負數、NaN 也接受）", [(ST, "        if not isinstance(baseline, Decimal) or not baseline.is_finite() or baseline < 0:\n", "        if not isinstance(baseline, Decimal):\n")], ["R19"], DL),
     ("R9", "記錄寫不進去時蓋過「已停止」", [(R, "        if was_stopped:\n            return STOPPED\n        if write_failed:\n            return WRITE_FAILED\n", "        if write_failed:\n            return WRITE_FAILED\n        if was_stopped:\n            return STOPPED\n")], ["R9"], DL),
@@ -81,10 +88,10 @@ BREAKS = [
     ("M2", "啟動時把停止狀態清掉", [(E, "            pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)\n",
      "            pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)\n            conn.execute(\"UPDATE risk_state SET stopped = false\")\n")], ["M2"], TM),
     ("M3", "重開後不換日（一直用第一天的基準）", [(R, "if data_ok and (new.day is None or day > new.day):", "if data_ok and new.day is None:")], ["M3"], TM),
-    ("M4", "搬家時把「已停止」弄丟", [(IJ, "VALUES (1, %s, %s, %s)\",\n                             [state.day, state.baseline, state.stopped])",
-     "VALUES (1, %s, %s, %s)\",\n                             [state.day, state.baseline, False])")], ["M4"], TM),
+    ("M4", "搬家時把「已停止」弄丟", [(IJ, "(SELECT coalesce(max(id), 0) FROM ledger))\",\n                             [state.day, state.baseline, state.stopped])",
+     "(SELECT coalesce(max(id), 0) FROM ledger))\",\n                             [state.day, state.baseline, False])")], ["M4"], TM),
     ("M5", "搬家時蓋掉資料庫已有的記錄", [(IJ, "                if conn.execute(\"SELECT 1 FROM risk_state WHERE id = 1 FOR UPDATE\").fetchall():\n", "                if False:\n"),
-     (IJ, "VALUES (1, %s, %s, %s)\",\n", "VALUES (1, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET day = EXCLUDED.day, baseline = EXCLUDED.baseline, stopped = EXCLUDED.stopped\",\n")], ["M5"], TM),
+     (IJ, "(SELECT coalesce(max(id), 0) FROM ledger))\",\n", "(SELECT coalesce(max(id), 0) FROM ledger)) ON CONFLICT (id) DO UPDATE SET day = EXCLUDED.day, baseline = EXCLUDED.baseline, stopped = EXCLUDED.stopped\",\n")], ["M5"], TM),
     ("M6", "恢復指令直接改記錄，不經指令表", [(RS, "            issue(conn, \"resume\", issued_by=\"resume command\")\n",
      "            db.migrate(conn)\n            conn.execute(\"UPDATE risk_state SET day = NULL, baseline = NULL, stopped = false\")\n")], ["M6"], TM),
     ("M7", "斷線重連後沒有重新拿交易程式鎖", [(E, "            if not db.try_trader_lock(conn):\n", "            if not self._ever_started and not db.try_trader_lock(conn):\n")], ["M7"], TM),
@@ -93,8 +100,8 @@ BREAKS = [
     ("M8", "拿不到鎖也照樣開始交易", [(E, "            if not db.try_trader_lock(conn):\n", "            if not db.try_trader_lock(conn) and False:\n")], ["M8"], TM),
     ("M9", "等待中的程式只試一次就放棄", [(E, "            if not wait:\n                return False\n", "            if True:\n                return False\n")], ["M9"], TM),
     ("M10", "沒有「啟動中」：還沒啟動就自己開始下單", [(E, "            if not self._ever_started:\n", "            if False:\n")], ["M10"], TM),
-    ("M11", "先送出，再記下來", [(E, "        try:\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n        except psycopg.Error:\n            self._alive()\n            return Result(order, sent=False, reason=NOT_RECORDED)\n        try:\n            exchange_id = self.exchange.send_order(order, coid)\n",
-     "        try:\n            exchange_id = self.exchange.send_order(order, coid)\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n")], ["M11"], TM),
+    ("M11", "先送出，再記下來", [(E, "        try:\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n        except psycopg.Error:\n            self._alive()\n            return Result(order, sent=False, reason=NOT_RECORDED)\n        try:\n            exchange_id = self._send(order, coid)\n",
+     "        try:\n            exchange_id = self._send(order, coid)\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n")], ["M11"], TM),
     ("M12", "記不下來也照送", [(E, "            self._alive()\n            return Result(order, sent=False, reason=NOT_RECORDED)\n", "            self._alive()\n")], ["M12"], TM),
     ("M13", "重開時不把沒走完的單標成待查", [(E, "            pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)\n", "            pending = []\n")], ["M13", "M15"], TM),
     ("M14", "沒回應就自動重送一次", [(E, "        except Exception as e:  # no answer or an error: it may or may not have arrived\n",
@@ -112,13 +119,66 @@ BREAKS = [
     ("M14", "送單沒有 10 秒期限（F4）", [(E, "        worker.join(self.send_timeout_seconds)\n", "        worker.join()\n")], ["M14_F4"], REV),
     ("紅牌17", "接手時不等在路上的單（F2）", [(E, "        if time.monotonic() < self._hold_until:", "        if False:")], ["card17", "M9_F2"], TM + REV),
     # ---- always / never (rules/trader-memory.md)
-    ("永遠：先記再送", "先送出，再記下來（同 M11，看隨機情境抓不抓得到）", [(E, "        try:\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n        except psycopg.Error:\n            self._alive()\n            return Result(order, sent=False, reason=NOT_RECORDED)\n        try:\n            exchange_id = self.exchange.send_order(order, coid)\n",
-     "        try:\n            exchange_id = self.exchange.send_order(order, coid)\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n")], ["inv_"], TMI),
+    ("永遠：先記再送", "先送出，再記下來（同 M11，看隨機情境抓不抓得到）", [(E, "        try:\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n        except psycopg.Error:\n            self._alive()\n            return Result(order, sent=False, reason=NOT_RECORDED)\n        try:\n            exchange_id = self._send(order, coid)\n",
+     "        try:\n            exchange_id = self._send(order, coid)\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n")], ["inv_"], TMI),
     ("絕不：重開解除停止", "啟動時把停止狀態清掉（同 M2）", [(E, "            pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)\n",
      "            pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)\n            conn.execute(\"UPDATE risk_state SET stopped = false\")\n")], ["inv_"], TMI),
     ("絕不：待查自動重送", "重開時把待查的單再送一次", [(E, "        if pending:\n",
      "        for coid in pending:\n            row = conn.execute(\"SELECT symbol, side, qty FROM orders WHERE client_order_id = %s\", [coid]).fetchone()\n"
      "            from .orders import Side\n            self.exchange.send_order(Order(row[0], Side(row[1]), float(row[2])), coid)\n        if pending:\n")], ["inv_"], TMI),
+    # ---- ledger B1-B19 (rules/ledger.md, EP03 part 3-2)
+    ("B1", "資料庫不再擋直接改部位", [(D, "    IF NEW.qty IS DISTINCT FROM s THEN\n        RAISE EXCEPTION '部位只能由帳本加出來，不能直接改';\n    END IF;\n    RETURN NEW;", "    RETURN NEW;")], ["B1"], LG),
+    ("B2", "手續費記到未分配，不記在下單的策略", [(L, '_add(conn, book, f.fee_asset, fee_leg, "fee", source)', '_add(conn, UNALLOCATED, f.fee_asset, fee_leg, "fee", source)')], ["B2"], LG),
+    ("B3", "成交的第一條腿用另一條連線先寫（不在同一個交易裡）", [(L, '        _add(conn, book, base, base_leg, "fill", source)\n        _between_legs()',
+     '        with psycopg.connect(db.database_url(), autocommit=True) as other:\n            _add(other, book, base, base_leg, "fill", source)\n        _between_legs()')], ["B3"], LG),
+    ("B4", "不檢查成交編號（重複的成交再記一次）", [(L, "        if seen:\n", "        if False:\n"), (D, "    at              timestamptz NOT NULL DEFAULT now(),\n    PRIMARY KEY (symbol, trade_id)\n", "    at              timestamptz NOT NULL DEFAULT now()\n")], ["B4"], LG),
+    ("B5", "同編號內容不同時不通知", [(L, "            if seen[0] != (f.client_order_id, f.side.value, qty, price, f.fee_asset, fee):\n", "            if False:\n")], ["B5"], LG),
+    ("B6", "帳本可以被改、被刪", [(D, 'APPEND_ONLY_TABLES = ["risk_events", "controls", "order_events", "ledger", "fills"]', 'APPEND_ONLY_TABLES = ["risk_events", "controls", "order_events"]')], ["B6"], LG),
+    ("B7", "分配只加給策略，沒從未分配扣", [(L, '    _add(conn, UNALLOCATED, asset, -amount, "allocation", source)\n', "")], ["B7", "B18"], LG),
+    ("B8", "每次啟動都記一次起始餘額", [(L, "        if conn.execute(\"SELECT 1 FROM risk_events WHERE kind = '起始餘額' LIMIT 1\").fetchall():\n            return []\n", "")], ["B8"], LG),
+    ("B9", "帳本異常時照樣放行買單", [(E, "        if order.side is Side.BUY and self._alarm():", "        if False and self._alarm():")], ["B9", "B10", "B11"], LG),
+    ("B9", "帳本異常時連賣單也擋", [(E, "        if order.side is Side.BUY and self._alarm():", "        if self._alarm():")], ["B9"], LG),
+    ("B10", "負數消失就自動解除帳本異常", [(L, "        if not found or alarm_raised(conn):\n            return []\n",
+     "        if not found:\n            conn.execute(\"UPDATE ledger_alarm SET raised = false WHERE id = 1\")\n            return []\n        if alarm_raised(conn):\n            return []\n")], ["B10"], LG),
+    ("B11", "只看整個帳戶有沒有負數，不看各策略", [(L, '"SELECT book, asset, qty FROM strategy_positions WHERE qty < 0 "\n        "UNION ALL SELECT %s', '"SELECT %s')], ["B11", "B9"], LG),
+    ("B12", "找不到訂單的成交直接丟掉", [(L, "        book = order[0] if order else UNALLOCATED\n", "        if not order:\n            return lines\n        book = order[0]\n")], ["B12"], LG),
+    ("B13", "重開時把已全部成交的單也標成待查", [(OL, 'UNFINISHED = ("NEW", "SENT", "PARTIAL")', 'UNFINISHED = ("NEW", "SENT", "PARTIAL", "FILLED")')], ["B13"], LG),
+    ("B14", "啟動時不檢查部位跟帳本對不對得上", [(E, "            lines += ledger.rebuild_positions(conn)  # B14\n", "")], ["B14"], LG),
+    ("B15", "每日虧損照舊用外面傳進來的帳戶快照", [(E, "            account = self._ledger_account(account)  # B15", "            account = account  # B15")], ["B15"], LG),
+    ("B16", "解除帳本異常的指令被忽略", [(L, "WHERE c.kind IN ('allocate', 'clear_alarm')", "WHERE c.kind IN ('allocate')")], ["B16"], LG),
+    ("B17", "還有負數也解除", [(L, "    found = negatives(conn)\n    if found:\n        return [_event(conn, \"仍有負數", "    found = negatives(conn)\n    if False:\n        return [_event(conn, \"仍有負數")], ["B17"], LG),
+    ("B18", "同一筆分配指令每次檢查都再分一次", [(L, "    conn.execute(\"INSERT INTO risk_events (kind, detail, control_id) VALUES ('分配', %s, %s)\",\n                 [f\"{asset} {show(amount)} 從 {UNALLOCATED} 分給 {book}\", control_id])\n", "")], ["B18"], LG),
+    ("B19", "未分配不夠也照分", [(L, "    if have < amount:\n", "    if False:\n")], ["B19"], LG),
+    ("永遠：部位＝帳本", "部位只在新增那一筆時加上數量（同一筆成交多條腿時會算錯）", [(D, "        SELECT NEW.book, NEW.asset, sum(qty) FROM ledger WHERE book = NEW.book AND asset = NEW.asset\n        ON CONFLICT (book, asset) DO UPDATE SET qty = EXCLUDED.qty;",
+     "        SELECT NEW.book, NEW.asset, NEW.qty\n        ON CONFLICT (book, asset) DO UPDATE SET qty = strategy_positions.qty + EXCLUDED.qty * 2;"),
+     (D, "    IF NEW.qty IS DISTINCT FROM s THEN\n        RAISE EXCEPTION '部位只能由帳本加出來，不能直接改';\n    END IF;\n    RETURN NEW;", "    RETURN NEW;")], ["inv_"], LGI),
+    ("絕不：負數時放行買單", "帳本異常時照樣放行買單（同 B9）", [(E, "        if order.side is Side.BUY and self._alarm():", "        if False and self._alarm():")], ["inv_"], LGI),
+    ("絕不：異常自己解除", "負數消失就自動解除（同 B10）", [(L, "        if not found or alarm_raised(conn):\n            return []\n",
+     "        if not found:\n            conn.execute(\"UPDATE ledger_alarm SET raised = false WHERE id = 1\")\n            return []\n        if alarm_raised(conn):\n            return []\n")], ["inv_"], LGI),
+    ("絕不：一筆成交只寫一部分", "成交的第一條腿用另一條連線先寫（同 B3）", [(L, '        _add(conn, book, base, base_leg, "fill", source)\n        _between_legs()',
+     '        with psycopg.connect(db.database_url(), autocommit=True) as other:\n            _add(other, book, base, base_leg, "fill", source)\n        _between_legs()')], ["inv_"], LGI),
+    ("故障演練：寫到一半被 kill -9", "成交的第一條腿用另一條連線先寫（同 B3，用真程序看）", [(L, '        _add(conn, book, base, base_leg, "fill", source)\n        _between_legs()',
+     '        with psycopg.connect(db.database_url(), autocommit=True) as other:\n            _add(other, book, base, base_leg, "fill", source)\n        _between_legs()')], ["drill_killed_in_the_middle"], PDRILL),
+    # ---- deposits and withdrawals R26-R32 (rules/daily-loss.md, EP03 part 3-3)
+    ("R26", "不管入出金（調整後基準＝當日基準）", [(R, "            adjusted = _adjusted_baseline(new.baseline, self._store.transfers_since(new.mark))\n", "            adjusted = new.baseline\n")], ["R26", "R27", "R29", "inv_"], TR),
+    ("R27", "門檻用當日基準算、虧損用調整後基準算（兩個基準混用）", [(R, "reached = _loss_reaches_limit(adjusted, value) if data_ok else None", "reached = (adjusted - value >= DAILY_LOSS_LIMIT * new.baseline) if data_ok else None")], ["R27"], TR),
+    ("R28", "只算入金，出金漏算（提款又被當成虧損）", [(ST, "WHERE kind IN ('deposit', 'withdrawal') AND id > %s\", [mark]", "WHERE kind IN ('deposit') AND id > %s\", [mark]")], ["R28", "R26"], TR),
+    ("R29", "只算出金，入金漏算（入金蓋掉虧損）", [(ST, "WHERE kind IN ('deposit', 'withdrawal') AND id > %s\", [mark]", "WHERE kind IN ('withdrawal') AND id > %s\", [mark]")], ["R29"], TR),
+    ("R30", "記下新基準時沒有記帳本位置（之前的入出金再算一次）", [(R, "new = replace(new, day=day, baseline=value, mark=self._store.ledger_mark())", "new = replace(new, day=day, baseline=value, mark=0)")], ["R30"], TR),
+    ("R31", "調整後基準是 0 也照算", [(R, "        if adjusted is None or adjusted <= 0:\n", "        if adjusted is None:\n")], ["R31"], TR),
+    ("R32", "分配的策略那一腿記成入金", [(L, '    _add(conn, book, asset, amount, "allocation", source)\n', '    _add(conn, book, asset, amount, "deposit", source)\n')], ["R32"], TR),
+    ("R26", "入出金方向弄反（提款當成入金）", [(R, "            return _exact(baseline) + _exact(transfers)\n", "            return _exact(baseline) - _exact(transfers)\n")], ["R26", "R29"], TR),
+    # ---- adversarial review of 3-2 / 3-3 (tests/test_review_findings_ep03_32_33.py)
+    ("R26", "入出金用今天的價格換算，不是入帳當時的價格（F1、F2）", [(ST, "SELECT coalesce(sum(value_usdt), 0), bool_or(value_usdt IS NULL) FROM ledger \"\n                \"WHERE kind IN ('deposit', 'withdrawal') AND id > %s\", [mark]",
+     "SELECT coalesce(sum(qty * CASE WHEN asset = 'USDT' THEN 1 ELSE 45000 END), 0), false FROM ledger \"\n                \"WHERE kind IN ('deposit', 'withdrawal') AND id > %s\", [mark]")], ["R26_F1", "R29_F2"], RV2),
+    ("R29", "記錄沒有帳本位置時，從現在開始算（猜）（F3）", [(R, "            data_ok = False\n\n        adjusted = None", "            new = replace(new, mark=self._store.ledger_mark())\n\n        adjusted = None")], ["R29_F3"], RV2),
+    ("B19", "看不懂的指令讓整輪當掉（F4）", [(L, "        except Exception as e:  # noqa: BLE001 - bad instruction", "        except ZeroDivisionError as e:  # noqa: BLE001 - bad instruction")], ["B19_F4"], RV2),
+    ("B9", "資料庫暫時出錯時，成交回報就丟掉（F5）", [(E, "                self._print([self._quiet_notice(\"回報這一輪記不下來，下一輪再試\", f\"{event!r}：{e!r}\")])\n                break\n",
+     "                self._print([self._quiet_notice(\"回報這一輪記不下來，下一輪再試\", f\"{event!r}：{e!r}\")])\n                lines = []\n")], ["B9_F5"], RV2),
+    ("B9", "永遠記不進去的成交只通知、不擋買（F5）", [(E, "                lines = ledger.raise_alarm(self.conn, f\"交易所的回報記不進帳本：{event!r}：{e!r}\")\n",
+     "                lines = [self._quiet_notice(\"回報記不下來\", repr(e))]\n")], ["B9_F5"], RV2),
+    ("B2", "金額用 28 位精度（會四捨五入）（F6）", [(L, "            ctx.prec = 400  # exact", "            ctx.prec = 28  # exact")], ["B2_F6"], RV2),
+    ("永遠：入出金不改虧損金額", "不管入出金（同 R26，看隨機情境抓不抓得到）", [(R, "            adjusted = _adjusted_baseline(new.baseline, self._store.transfers_since(new.mark))\n", "            adjusted = new.baseline\n")], ["inv_"], TRI),
 ]
 
 

@@ -204,10 +204,8 @@ def test_R20_no_loss_no_block(gate):
     assert gate.check(BUY, cash(10_000, at(0, 10))).approved is True
 
 
-def test_R21_known_limit_withdrawal_counts_as_loss(gate):
-    d = gate.check(BUY, cash(10_000 - 300, at(0, 10)))
-    assert blocked(d, LIMIT_HIT), d
-    assert_in_stop_state(gate, at(0, 10, 1))
+# R21 (a withdrawal counted as a loss) is retired since EP03: replaced by R26-R32, tested in
+# tests/test_daily_loss_transfers.py through the ledger.
 
 
 def test_R22_resume_rebaselines_at_current_value(gate, state_file):
