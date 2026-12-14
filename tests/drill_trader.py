@@ -60,6 +60,7 @@ def main() -> int:
     p.add_argument("--kill-at", default=None)
     p.add_argument("--name", default="trader")
     p.add_argument("--lock-retry", type=float, default=0.1)
+    p.add_argument("--takeover-wait", type=float, default=10.0)
     args = p.parse_args()
     kill_at = None
     if args.kill_at:
@@ -67,7 +68,7 @@ def main() -> int:
         kill_at = (where, int(n))
     ex = FileExchange(Path(args.exchange_log), args.name, kill_at)
     trader = Trader(ex, strategy=lambda _a: [Order("BTCUSDT", Side.BUY, 0.01)], database_url=os.environ["DATABASE_URL"],
-                    lock_retry_seconds=args.lock_retry, out=lambda line: print(f"[{args.name}] {line}", flush=True))
+                    lock_retry_seconds=args.lock_retry, takeover_wait_seconds=args.takeover_wait, out=lambda line: print(f"[{args.name}] {line}", flush=True))
     trader.start(wait=True)
     print(f"[{args.name}] ready {time.time()}", flush=True)
     t0 = datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc)

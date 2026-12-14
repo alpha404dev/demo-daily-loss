@@ -281,3 +281,53 @@ def test_M15_known_limit_pending_orders_are_not_checked_and_do_not_block(first_u
     plan2.orders = [BUY]
     [r] = restarted.run_once(cash(10_000, at(0, 9, 10)))
     assert r.sent is True
+
+
+# ---- open red card 17 (rules/trader-memory.md): taking over while an order may still be in flight
+def _takeover_after_a_crash_mid_send(url, **kw):
+    ex, plan = FakeExchange(), Plan()
+    t = trader(url, ex, plan)
+    t.run_once(cash(10_000, at(0, 8)))
+    ex.behaviour[1] = "crash"  # recorded as NEW, the program dies while the order may be on its way
+    plan.orders = [BUY]
+    with pytest.raises(Crash):
+        t.run_once(cash(10_000, at(0, 9)))
+    t.abandon()
+    lines = []
+    plan2 = Plan()
+    plan2.orders = [BUY]
+    restarted = trader(url, ex, plan2, out=lines.append, **kw)
+    return restarted, ex, lines
+
+
+def test_card17_takeover_waits_while_an_order_may_be_in_flight(first_use):
+    restarted, ex, lines = _takeover_after_a_crash_mid_send(first_use)
+    assert restarted.takeover_wait_seconds == 10
+    [r] = restarted.run_once(cash(10_000, at(0, 9, 1)))
+    assert (r.sent, r.reason) == (False, "啟動中")
+    assert any(line.startswith("上一個交易程式可能還有單在路上，等") for line in lines), lines
+    assert ex.received == []
+    restarted.close()
+    fast, ex2, _ = _takeover_after_a_crash_mid_send(fresh_url(first_use), takeover_wait_seconds=0.3)
+    [r1] = fast.run_once(cash(10_000, at(0, 9, 1)))
+    time.sleep(0.35)
+    [r2] = fast.run_once(cash(10_000, at(0, 9, 2)))
+    assert (r1.reason, r2.sent) == ("啟動中", True)
+
+
+@pytest.mark.xfail(strict=True, reason="open red card 17, option b (not chosen): take over and send at once")
+def test_card17_option_b_takeover_sends_at_once(first_use):
+    restarted, ex, _ = _takeover_after_a_crash_mid_send(first_use)
+    [r] = restarted.run_once(cash(10_000, at(0, 9, 1)))
+    assert r.sent is True
+
+
+def fresh_url(url):
+    """Same server, an empty database (the card's second half needs a clean start)."""
+    from conftest import fresh_database
+    admin = url.rsplit("/", 1)[0] + "/postgres"
+    new = fresh_database(admin)
+    import os
+    os.environ["DATABASE_URL"] = new
+    assert resume_cmd.main([]) == 0
+    return new

@@ -32,7 +32,7 @@ def mark(conn: psycopg.Connection, client_order_id: str, status: str, note: str,
     conn.execute(
         "UPDATE orders SET status = %s, note = %s, exchange_order_id = COALESCE(%s, exchange_order_id) "
         "WHERE client_order_id = %s",
-        [status, note, exchange_order_id, client_order_id],
+        [status, note, None if exchange_order_id is None else str(exchange_order_id), client_order_id],
     )
 
 

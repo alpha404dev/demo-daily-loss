@@ -43,7 +43,7 @@ def pg_admin_url():
     try:
         subprocess.run(
             ["docker", "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_PASSWORD=test",
-             "-p", "127.0.0.1::5432", PG_IMAGE, "-c", "fsync=off", "-c", "max_connections=300"],
+             "-p", "127.0.0.1::5432", PG_IMAGE, "-c", "fsync=off", "-c", "max_connections=300", "-c", "max_wal_size=256MB"],
             check=True, capture_output=True, text=True,
         )
     except (OSError, subprocess.CalledProcessError) as e:
@@ -55,7 +55,7 @@ def pg_admin_url():
         _wait_ready(url)
         yield url
     finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)  # -v: also its data volume
 
 
 def fresh_database(admin_url: str) -> str:

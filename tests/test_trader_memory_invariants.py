@@ -70,6 +70,11 @@ class Session:
         rows = self.check.execute("SELECT day, baseline, stopped FROM risk_state").fetchall()
         return rows[0] if rows else None
 
+    def resume_waiting(self) -> bool:
+        return bool(self.check.execute(
+            "SELECT 1 FROM controls c WHERE kind = 'resume' "
+            "AND NOT EXISTS (SELECT 1 FROM risk_events e WHERE e.control_id = c.id)").fetchall())
+
     def close(self):
         self.trader.close()
         self.check.close()
@@ -96,7 +101,9 @@ def run(s: Session, steps):
         note(f"{step}")
         if kind in ("restart", "kill"):
             before_restart = (s.record(), now.astimezone(timezone.utc).date())
-            resumed_since_restart = False
+            # a resume still waiting in the controls table survives the restart and is applied at the next
+            # check (M6): the change then comes from the person, not from the restart
+            resumed_since_restart = s.resume_waiting()
             (s.trader.close if kind == "restart" else s.trader.abandon)()
             s.new_trader()
             hevent(f"{kind}" + (" while stopped" if before_restart[0] and before_restart[0][2] else ""))
@@ -131,7 +138,7 @@ def run(s: Session, steps):
         except Crash:
             hevent("killed mid-send")
             before_restart = (s.record(), now.astimezone(timezone.utc).date())
-            resumed_since_restart = False
+            resumed_since_restart = s.resume_waiting()
             s.trader.abandon()
             s.new_trader()
             continue

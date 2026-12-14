@@ -44,7 +44,13 @@ class RiskGate:
     def _evaluate(self, account: Account) -> str | None:
         try:
             with self._store.locked():
-                return self._evaluate_unguarded(account)
+                self._saved = False
+                result = self._evaluate_unguarded(account)
+            if self._saved:
+                self._unsaved_stop = False  # committed: the record itself now carries any stop
+            return result
+        except StateWriteFailed:  # the commit itself failed (e.g. the connection dropped): keep the stop in memory
+            return STOPPED if self._unsaved_stop else WRITE_FAILED
         except StateUnreadable:  # cannot even lock the record: look without changing anything
             try:
                 return STOPPED if self._store.load().stopped or self._unsaved_stop else NO_RECORD
@@ -96,8 +102,9 @@ class RiskGate:
         write_failed = False
         if new != state or resumes:
             try:
+                self._unsaved_stop = new.stopped  # until the transaction commits
                 self._store.save(new, applied_controls=resumes)
-                self._unsaved_stop = False
+                self._saved = True
             except StateWriteFailed:
                 self._unsaved_stop = new.stopped
                 write_failed = True

@@ -63,16 +63,21 @@ def test_drill_killed_between_recording_and_the_exchange(first_use, tmp_path, wh
     in_flight = rows[-1][0]
     assert rows[-1][1] == "NEW"
 
-    again = run_trader(url, log, "--rounds", "3")
+    # open red card 17: the restarted program waits until the in-flight order is old enough (0.5 s here, 10 s by default)
+    again = run_trader(url, log, "--rounds", "40", "--interval", "0.05", "--takeover-wait", "0.5")
     assert again.returncode == 0, again.stderr
     assert "還沒走完，已標成待查" in again.stdout
+    assert "上一個交易程式可能還有單在路上" in again.stdout
     after = dict(query(url, "SELECT client_order_id, status FROM orders"))
     assert after[in_flight] == "UNKNOWN"
     assert query(url, "SELECT note FROM orders WHERE client_order_id = %s", [in_flight]) == [("重開時未完成",)]
     coids = [r["coid"] for r in exchange_record(log)]
     assert len(coids) == len(set(coids))  # nothing resent
     assert coids.count(in_flight) == (0 if where == "after_record" else 1)
-    assert len(coids) == len(sent) + 3  # and trading carried on
+    new = exchange_record(log)[len(sent):]
+    assert new, "trading carried on after the wait"
+    [(recorded_at,)] = query(url, "SELECT extract(epoch FROM created_at)::float8 FROM orders WHERE client_order_id = %s", [in_flight])
+    assert min(r["t"] for r in new) >= recorded_at + 0.5 - 0.1  # nothing sent while it might be on its way (0.1 s clock slack)
 
 
 @pytest.mark.parametrize("rep", range(5))

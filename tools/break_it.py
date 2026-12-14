@@ -29,6 +29,8 @@ TM = ["tests/test_trader_memory_rules.py"]
 DRILL = ["tests/test_fault_drill.py"]
 INV = ["tests/test_daily_loss_invariants.py"]
 TMI = ["tests/test_trader_memory_invariants.py"]
+REV = ["tests/test_review_findings_ep03.py"]
+OL = "tradebot/order_log.py"
 
 # (row, break in plain words, [(file, exact old text, new text)], test-name prefixes that must go red, test files)
 BREAKS = [
@@ -101,6 +103,14 @@ BREAKS = [
      "            self._mark_quietly(coid, \"SENT\", f\"{NO_ANSWER}：{e!r}\")\n            return Result(order, sent=True, client_order_id=coid, status=\"SENT\")\n")], ["M14"], TM),
     ("M15", "待查的單擋住所有新買單（限制被悄悄改掉）", [(E, "        decision = self.gate.check(order, account)\n",
      "        decision = self.gate.check(order, account)\n        if self.conn.execute(\"SELECT 1 FROM orders WHERE status = 'UNKNOWN'\").fetchall():\n            return Result(order, sent=False, reason=\"待查\")\n")], ["M15"], TM),
+    # ---- fixes from the 3-1 adversarial review (tests/test_review_findings_ep03.py) and open card 17
+    ("R8", "停止寫進去但還沒 commit 就當成已存（斷線時忘記停止，F1）", [(R, "                self._unsaved_stop = new.stopped  # until the transaction commits\n",
+     "                self._unsaved_stop = False\n")], ["R8_F1"], REV),
+    ("M4", "搬家前下的恢復指令仍會執行（F3）", [(IJ, "WHERE c.kind = 'resume' AND", "WHERE c.kind = 'none' AND")], ["M4_F3"], REV),
+    ("M5", "交易程式在跑時，已有記錄卻印別的訊息（F5）", [(IJ, '            if conn.execute("SELECT 1 FROM risk_state WHERE id = 1").fetchall():\n', "            if False:\n")], ["M5_F5"], REV),
+    ("M11", "交易所訂單編號是數字時，已送出記不上去（F6）", [(OL, "None if exchange_order_id is None else str(exchange_order_id)", "exchange_order_id")], ["M11_F6"], REV),
+    ("M14", "送單沒有 10 秒期限（F4）", [(E, "        worker.join(self.send_timeout_seconds)\n", "        worker.join()\n")], ["M14_F4"], REV),
+    ("紅牌17", "接手時不等在路上的單（F2）", [(E, "        if time.monotonic() < self._hold_until:", "        if False:")], ["card17", "M9_F2"], TM + REV),
     # ---- always / never (rules/trader-memory.md)
     ("永遠：先記再送", "先送出，再記下來（同 M11，看隨機情境抓不抓得到）", [(E, "        try:\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n        except psycopg.Error:\n            self._alive()\n            return Result(order, sent=False, reason=NOT_RECORDED)\n        try:\n            exchange_id = self.exchange.send_order(order, coid)\n",
      "        try:\n            exchange_id = self.exchange.send_order(order, coid)\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n")], ["inv_"], TMI),
@@ -121,7 +131,7 @@ def failed_tests(output: str) -> tuple[set[str], set[str]]:
 def start_database() -> tuple[str, str]:
     name = f"tradebot-breakit-{uuid.uuid4().hex[:8]}"
     subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_PASSWORD=test", "-p", "127.0.0.1::5432",
-                    "postgres:17", "-c", "fsync=off", "-c", "max_connections=300"], check=True, capture_output=True)
+                    "postgres:17", "-c", "fsync=off", "-c", "max_connections=300", "-c", "max_wal_size=256MB"], check=True, capture_output=True)
     port = subprocess.run(["docker", "port", name, "5432/tcp"], check=True, capture_output=True, text=True).stdout.split(":")[-1].strip()
     time.sleep(1)
     return name, f"postgres://postgres:test@127.0.0.1:{port}/postgres"
@@ -160,7 +170,7 @@ def main(argv: list[str]) -> int:
             print(f"| {row} | {words} | {shown} | {'caught' if ok else 'MISSED'} |", flush=True)
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)  # -v: also its data volume
     print(f"\n{len(chosen)} breaks, {len(chosen) - missed} caught, {missed} missed")
     return 1 if missed else 0
 

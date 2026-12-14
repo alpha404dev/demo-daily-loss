@@ -7,6 +7,9 @@ The trading program (rules/trader-memory.md):
 - an order whose sending fails or gets no answer becomes UNKNOWN (待查) and is never resent (M14).
 - if the database connection is lost nothing is sent until the program has reconnected and retaken
   the lock (M7).
+- an exchange that does not answer within 10 seconds counts as no answer (M14).
+- taking over while an order recorded by an earlier program may still be on its way: wait until it is
+  10 seconds old before sending anything (open red card 17, interim choice a).
 """
 from __future__ import annotations
 
@@ -58,6 +61,8 @@ class Trader:
         lock_retry_seconds: float = 5.0,
         out: Callable[[str], object] = print,
         connect: Callable[[str | None], psycopg.Connection] = db.connect,
+        send_timeout_seconds: float = 10.0,
+        takeover_wait_seconds: float = 10.0,
     ) -> None:
         self.exchange = exchange
         self.strategy = strategy
@@ -71,6 +76,9 @@ class Trader:
         self.conn: psycopg.Connection | None = None
         self.ready = False
         self._ever_started = False
+        self.send_timeout_seconds = send_timeout_seconds
+        self.takeover_wait_seconds = takeover_wait_seconds
+        self._hold_until = 0.0  # monotonic time before which nothing is sent (card 17)
 
     # ---- start-up (design section 6, steps 1 and 2)
 
@@ -99,12 +107,18 @@ class Trader:
                 conn.close()
                 return OTHER_TRADER
             db.migrate(conn)
+            [(in_flight_age,)] = conn.execute(
+                "SELECT extract(epoch FROM now() - max(created_at)) FROM orders WHERE status = 'NEW'").fetchall()
             pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)
         except psycopg.Error:
             conn.close()
             return DB_DOWN
         if pending:
             self.out(f"重開時有 {len(pending)} 張單還沒走完，已標成待查：{', '.join(pending)}")
+        if in_flight_age is not None and float(in_flight_age) < self.takeover_wait_seconds:
+            wait = self.takeover_wait_seconds - max(0.0, float(in_flight_age))
+            self._hold_until = time.monotonic() + wait
+            self.out(f"上一個交易程式可能還有單在路上，等 {wait:.0f} 秒再下單")
         self.conn = conn
         self.store.conn = conn
         self.ready = True
@@ -132,6 +146,8 @@ class Trader:
             why = self._try_start()  # reconnect after a lost connection, lock first (M7)
             if why is not None:
                 return [Result(o, sent=False, reason=why) for o in orders]
+        if time.monotonic() < self._hold_until:  # card 17: an earlier order may still be on its way
+            return [Result(o, sent=False, reason=STARTING) for o in orders]
         results: list[Result] = []
         try:
             self._alive()
@@ -156,12 +172,32 @@ class Trader:
             self._alive()
             return Result(order, sent=False, reason=NOT_RECORDED)
         try:
-            exchange_id = self.exchange.send_order(order, coid)
+            exchange_id = self._send(order, coid)
         except Exception as e:  # no answer or an error: it may or may not have arrived
             self._mark_quietly(coid, "UNKNOWN", f"{NO_ANSWER}：{e!r}")
             return Result(order, sent=False, reason=NO_ANSWER, client_order_id=coid, status="UNKNOWN")
         status = "SENT" if self._mark_quietly(coid, "SENT", "交易所已收到", exchange_id) else "NEW"
         return Result(order, sent=True, client_order_id=coid, status=status)
+
+    def _send(self, order: Order, coid: str) -> str:
+        """Send with a deadline: no answer within send_timeout_seconds counts as no answer (M14).
+        A late answer is ignored; the order stays 待查."""
+        box: dict = {}
+
+        def call() -> None:
+            try:
+                box["id"] = self.exchange.send_order(order, coid)
+            except BaseException as e:  # noqa: BLE001 - handed back to the caller below
+                box["error"] = e
+
+        worker = threading.Thread(target=call, daemon=True, name=f"send {coid}")
+        worker.start()
+        worker.join(self.send_timeout_seconds)
+        if worker.is_alive():
+            raise TimeoutError(f"交易所 {self.send_timeout_seconds:g} 秒沒有回應")
+        if "error" in box:
+            raise box["error"]
+        return box["id"]
 
     def _mark_quietly(self, coid: str, status: str, note: str, exchange_id: str | None = None) -> bool:
         """Update an order's status. If the database is gone the order stays as recorded and the
