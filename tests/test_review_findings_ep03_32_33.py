@@ -10,7 +10,7 @@ import psycopg
 
 from tradebot import allocate as allocate_cmd
 from tradebot import db
-from tradebot.account import Account
+from fakes import Account
 from tradebot.ledger import Fill, Transfer
 from tradebot.orders import Side
 

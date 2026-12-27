@@ -25,7 +25,7 @@ from hypothesis import strategies as st
 
 from tradebot import db, ledger
 from tradebot import resume as resume_cmd
-from tradebot.account import Account
+from fakes import Account
 from tradebot.orders import Order, Side
 from tradebot.engine import Trader
 from tradebot.risk import RiskGate

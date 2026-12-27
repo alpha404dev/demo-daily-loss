@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, Inexact, getcontext, localcontext
 
 from .account import Account
+from .market import UNKNOWN
 from .orders import Decision, Order, Side
 from .state import DailyState, StateStore, StateUnreadable, StateWriteFailed
 
@@ -27,15 +30,41 @@ class RiskGate:
     Sells are never blocked by this rule.
     """
 
-    def __init__(self, store: StateStore) -> None:
+    def __init__(self, store: StateStore, monotonic: Callable[[], float] = time.monotonic) -> None:
         self._store = store
+        self._monotonic = monotonic
         self._unsaved_stop = False  # a stop this process could not write to the record yet
 
     def check(self, order: Order, account: Account) -> Decision:
         blocked_because = self._evaluate(account)
         if order.side is Side.SELL or blocked_because is None:
+            if order.side is Side.BUY and self.market_problem(order.symbol, account) is not None:
+                return Decision(approved=False, reason=NO_DATA)  # rules/market-data.md: also with nothing held (K4)
             return Decision(approved=True)
         return Decision(approved=False, reason=blocked_because)
+
+    def market_problem(self, symbol: str, account: Account) -> str | None:
+        """Why the market data is not good enough to buy this symbol, in words, or None."""
+        if account.market is None:
+            return UNKNOWN
+        try:
+            return account.market.problem(symbol, account.now, self._monotonic)
+        except Exception:  # e.g. a time without a zone: not knowing is a reason not to buy, never a crash
+            return UNKNOWN
+
+    def usable_prices(self, account: Account) -> dict:
+        """Only the prices that are fresh enough to value something with."""
+        return {s: p for s, p in account.prices.items() if self._price_usable(s, account)}
+
+    def _price_usable(self, symbol: str, account: Account) -> bool:
+        try:
+            return account.market is not None and account.market.price_problem(symbol, account.now, self._monotonic) is None
+        except Exception:
+            return False
+
+    def _held_prices_usable(self, account: Account) -> bool:
+        """An old price must not decide the daily loss or the day's baseline."""
+        return all(self._price_usable(symbol, account) for symbol, qty in account.positions.items() if qty != 0)
 
     def update(self, account: Account) -> None:
         """Look at the account without an order, so a stop triggers even when nothing is bought."""
@@ -78,7 +107,7 @@ class RiskGate:
 
         was_stopped = state.stopped or self._unsaved_stop
         day = _trading_day(account.now)
-        value = _total_value(account)
+        value = _total_value(account) if self._held_prices_usable(account) else None
         new = replace(state, stopped=was_stopped)
         data_ok = day is not None and value is not None
 

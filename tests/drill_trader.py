@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from decimal import Decimal  # noqa: E402
 
 from tradebot import db, ledger  # noqa: E402
-from tradebot.account import Account  # noqa: E402
+from fakes import Account  # noqa: E402
 from tradebot.resume import issue  # noqa: E402
 from tradebot.engine import Trader  # noqa: E402
 from tradebot.orders import Order, Side  # noqa: E402

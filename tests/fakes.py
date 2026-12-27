@@ -7,7 +7,8 @@ from decimal import Decimal
 
 import psycopg
 
-from tradebot.account import Account
+from tradebot import account as _account
+from tradebot.market import MarketStatus
 from tradebot.orders import Order, Side
 
 TW = timezone(timedelta(hours=8))  # Taiwan / Hong Kong; the trading day starts 08:00 here
@@ -28,6 +29,21 @@ def cash(value, when: datetime) -> Account:
     Since EP03 part 3-2 the trading program takes holdings from the ledger and only prices and the time
     from this snapshot (rules/ledger.md B15), so the value moves with the price of the 1 BTC it holds."""
     return Account(cash=0, positions={"BTCUSDT": 1}, prices={"BTCUSDT": value}, now=when)
+
+
+def _later(now):
+    try:
+        return now + timedelta(days=1)
+    except (TypeError, OverflowError):  # no clock, or one at the very edge of the calendar
+        return now
+
+
+def Account(*, now=None, market="fresh", **kw):
+    """Rows older than EP04 assume market data is fine: price as of `now`, history complete.
+    A test about market data passes its own `market` (None = freshness unknown)."""
+    if market == "fresh":
+        market = MarketStatus(price_times={"BTCUSDT": now, "BNBUSDT": now}, history_until=_later(now))
+    return _account.Account(cash=kw.pop("cash", 0), now=now, market=market, **kw)
 
 
 class Crash(BaseException):

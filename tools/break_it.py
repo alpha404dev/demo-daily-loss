@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WORK = ROOT / ".breakit"
+WORK = ROOT / f".breakit-{os.getpid()}"  # own copy per run, so several rows can run at the same time
 
 R = "tradebot/risk.py"
 E = "tradebot/engine.py"
@@ -39,6 +39,12 @@ PDRILL = ["tests/test_drill_processes.py::test_drill_killed_in_the_middle_of_wri
 TR = ["tests/test_daily_loss_transfers.py"]
 TRI = ["tests/test_daily_loss_transfers.py"]
 RV2 = ["tests/test_review_findings_ep03_32_33.py"]
+MK = "tradebot/market.py"
+FD = "tradebot/feed.py"
+KR = ["tests/test_market_rules.py"]
+KI = ["tests/test_market_invariants.py"]
+KD = ["tests/test_market_drill.py"]
+KF = ["tests/test_review_findings_ep04.py"]
 
 # (row, break in plain words, [(file, exact old text, new text)], test-name prefixes that must go red, test files)
 BREAKS = [
@@ -101,8 +107,8 @@ BREAKS = [
     ("M8", "拿不到鎖也照樣開始交易", [(E, "            if not db.try_trader_lock(conn):\n", "            if not db.try_trader_lock(conn) and False:\n")], ["M8"], TM),
     ("M9", "等待中的程式只試一次就放棄", [(E, "            if not wait:\n                return False\n", "            if True:\n                return False\n")], ["M9"], TM),
     ("M10", "沒有「啟動中」：還沒啟動就自己開始下單", [(E, "            if not self._ever_started:\n", "            if False:\n")], ["M10"], TM),
-    ("M11", "先送出，再記下來", [(E, "        try:\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n        except psycopg.Error:\n            self._alive()\n            return Result(order, sent=False, reason=NOT_RECORDED)\n        try:\n            exchange_id = self._send(order, coid)\n",
-     "        try:\n            exchange_id = self._send(order, coid)\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n")], ["M11"], TM),
+    ("M11", "先送出，再記下來", [(E, "            order_log.record_new(self.conn, coid, self.strategy_name, order)\n", "            pass\n"),
+     (E, "            exchange_id = self._send(order, coid)\n", "            exchange_id = self._send(order, coid)\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n")], ["M11"], TM),
     ("M12", "記不下來也照送", [(E, "            self._alive()\n            return Result(order, sent=False, reason=NOT_RECORDED)\n", "            self._alive()\n")], ["M12"], TM),
     ("M13", "重開時不把沒走完的單標成待查", [(E, "            pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)\n", "            pending = []\n")], ["M13", "M15"], TM),
     ("M14", "沒回應就自動重送一次", [(E, "        except Exception as e:  # no answer or an error: it may or may not have arrived\n",
@@ -120,8 +126,8 @@ BREAKS = [
     ("M14", "送單沒有 10 秒期限（F4）", [(E, "        worker.join(self.send_timeout_seconds)\n", "        worker.join()\n")], ["M14_F4"], REV),
     ("紅牌17", "接手時不等在路上的單（F2）", [(E, "        if time.monotonic() < self._hold_until:", "        if False:")], ["card17", "M9_F2"], TM + REV),
     # ---- always / never (rules/trader-memory.md)
-    ("永遠：先記再送", "先送出，再記下來（同 M11，看隨機情境抓不抓得到）", [(E, "        try:\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n        except psycopg.Error:\n            self._alive()\n            return Result(order, sent=False, reason=NOT_RECORDED)\n        try:\n            exchange_id = self._send(order, coid)\n",
-     "        try:\n            exchange_id = self._send(order, coid)\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n")], ["inv_"], TMI),
+    ("永遠：先記再送", "先送出，再記下來（同 M11，看隨機情境抓不抓得到）", [(E, "            order_log.record_new(self.conn, coid, self.strategy_name, order)\n", "            pass\n"),
+     (E, "            exchange_id = self._send(order, coid)\n", "            exchange_id = self._send(order, coid)\n            order_log.record_new(self.conn, coid, self.strategy_name, order)\n")], ["inv_"], TMI),
     ("絕不：重開解除停止", "啟動時把停止狀態清掉（同 M2）", [(E, "            pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)\n",
      "            pending = order_log.mark_unfinished_unknown(conn, RESTART_NOTE)\n            conn.execute(\"UPDATE risk_state SET stopped = false\")\n")], ["inv_"], TMI),
     ("絕不：待查自動重送", "重開時把待查的單再送一次", [(E, "        if pending:\n",
@@ -179,6 +185,43 @@ BREAKS = [
     ("B9", "永遠記不進去的成交只通知、不擋買（F5）", [(E, "                lines = ledger.raise_alarm(self.conn, f\"交易所的回報記不進帳本：{event!r}：{e!r}\")\n",
      "                lines = [self._quiet_notice(\"回報記不下來\", repr(e))]\n")], ["B9_F5"], RV2),
     ("B2", "金額用 28 位精度（會四捨五入）（F6）", [(L, "            ctx.prec = 400  # exact", "            ctx.prec = 28  # exact")], ["B2_F6"], RV2),
+    # ---- EP04 market data (rules/market-data.md)
+    ("K1", "行情好好的也擋買", [(MK, "        if problem is not None:\n            return problem\n", "        return HISTORY_GAP\n")], ["K1_"], KR),
+    ("K2", "剛好到門檻就擋（> 改成 >=）", [(MK, "if age > self.max_age:", "if age >= self.max_age:")], ["K2"], KR),
+    ("K3", "完全不看價格多舊", [(MK, "if age > self.max_age:", "if False:")], ["K3", "K8"], KR),
+    ("K4", "只在有持幣時才檢查價格", [(R, "            if order.side is Side.BUY and self.market_problem(order.symbol, account) is not None:", "            if order.side is Side.BUY and account.positions and self.market_problem(order.symbol, account) is not None:"),
+     (E, "        if order.side is Side.BUY and self.gate.market_problem(order.symbol, account) is not None:\n", "        if False:\n")], ["K4"], KR),
+    ("K5", "資料不足時連賣出也擋", [(R, "            if order.side is Side.BUY and self.market_problem(", "            if self.market_problem(")], ["K5"], KR),
+    ("K6", "用收到的時間，不用交易所的時間", [(FD, 'self.market.on_trade(data["p"], _time(data["T"]))', 'self.market.on_trade(data["p"], datetime.now(timezone.utc))')], ["drill"], KD),
+    ("K7", "遲來的舊價格蓋掉新價格", [(MK, "if self._price_time is None or trade_time >= self._price_time or trade_time <= sane < self._price_time:", "if True:")], ["K7"], KR),
+    ("K9", "重連間隔不拉長", [(FD, "return min(MAX_DELAY, 2.0 ** min(failures - 1, 10))", "return 1.0")], ["K9"], KR),
+    ("K9", "重連間隔沒有上限", [(FD, "return min(MAX_DELAY, 2.0 ** min(failures - 1, 10))", "return 2.0 ** min(failures - 1, 10)")], ["K9"], KR),
+    ("K9", "斷線後不重連", [(FD, "                self._stop.wait(wait)\n", "                return\n")], ["drill"], KD),
+    ("K10", "不檢查走勢缺口", [(MK, "            return HISTORY_GAP\n        return None\n", "            return None\n        return None\n")], ["K10"], KR),
+    ("K10", "只看最後一根 K 棒，中間缺了也當補齊", [(MK, "            self._extend()\n\n    def on_bar", "            self._solid_until = max(self._bars)\n\n    def on_bar")], ["K10"], KR),
+    ("K11", "斷線後不補 K 棒", [(FD, "                self.market.add_bars(download_bars(self.rest_host, self.market.symbol, start, now), start=start)\n", "                pass\n")], ["drill"], KD),
+    ("K12", "行情恢復時順便解除停止", [(R, "        was_stopped = state.stopped or self._unsaved_stop\n", "        if self.__dict__.pop('_gap', False) and self._held_prices_usable(account):\n            state = replace(state, stopped=False)\n        self._gap = not self._held_prices_usable(account)\n        was_stopped = state.stopped or self._unsaved_stop\n")], ["K12"], KR),
+    ("K13", "沒有價格也當作可以", [(MK, "            return NO_PRICE\n", "            return None\n")], ["inv_"], KI),
+    ("K14", "正式市場也用 30 秒", [(MK, '"production": timedelta(seconds=10)', '"production": timedelta(seconds=30)')], ["K14", "K3"], KR),
+    ("K14", "測試網也用 10 秒", [(MK, '"testnet": timedelta(seconds=30)', '"testnet": timedelta(seconds=10)')], ["K14"], KR),
+    ("K15", "時鐘慢了也照用", [(MK, "        if now - made < -CLOCK_TOLERANCE:\n            return CLOCK_WRONG\n", "")], ["K15"], KR),
+    ("K15", "差一點點也當時鐘壞了", [(MK, "CLOCK_TOLERANCE = timedelta(seconds=1)", "CLOCK_TOLERANCE = timedelta(seconds=0)")], ["K15"], KR),
+    ("08:00", "用過期價格當今天的基準", [(R, "value = _total_value(account) if self._held_prices_usable(account) else None", "value = _total_value(account)")], ["stale_price"], KR),
+    ("K3", "送前一張單花掉的時間不算", [(MK, "timedelta(seconds=max(0.0, monotonic() - self.taken))", "timedelta(0)"),
+     (MK, "        if symbol in self.received:\n", "        if False:\n")], ["price_that_ages"], KR),
+    ("未知", "不知道多舊就放行", [(R, "        if account.market is None:\n            return UNKNOWN\n", "        if account.market is None:\n            return None\n"),
+     (R, "return account.market is not None and account.market.price_problem", "return account.market is None or account.market.price_problem")], ["unknown_freshness"], KR),
+    ("通知", "每一輪都通知一次", [(E, "if problems and not self._market_bad:", "if problems:")], ["notice_once"], KR),
+    ("只看連線", "線還通著就當價格是新的", [(MK, "if age > self.max_age:", "if False:")], ["drill"], KD),
+    # ---- adversarial review of EP04 (tests/test_review_findings_ep04.py)
+    ("K10", "只靠串流收到一根 K 棒就當齊全（F1）", [(MK, "            self._bars[bar[0]] = tuple(bar)\n", "            self._bars[bar[0]] = tuple(bar)\n            self._solid_until = self._solid_until or bar[0]\n")], ["F1_"], KF),
+    ("K15", "時鐘慢了，斷線的舊價格慢慢變「新」（F2）", [(MK, "        if symbol in self.received:\n", "        if False:\n")], ["F2_"], KF),
+    ("K3", "記下訂單後不再看一次價格（F3）", [(E, "        if order.side is Side.BUY and self.gate.market_problem(order.symbol, account) is not None:\n", "        if False:\n")], ["F3_"], KF),
+    ("K10", "這一輪中途出現的缺口看不到（F4）", [(MK, "now + self._since_snapshot(monotonic) >= self.history_until", "now >= self.history_until")], ["F4_"], KF),
+    ("K3", "用過期價格替入金估值（F5）", [(E, "self._book_keeping(self.gate.usable_prices(account))", "self._book_keeping(account.prices)")], ["F5_"], KF),
+    ("K15", "啟動時的通知蓋過時鐘警告（F6）", [(E, "        elif CLOCK_WRONG in problems and not self._clock_told:", "        elif False:")], ["F6_"], KF),
+    ("K7", "一個離譜的未來時間擋住之後所有價格（F7）", [(MK, " or trade_time <= sane < self._price_time:", ":")], ["F7_"], KF),
+    ("K11", "下載慢慢滴也一直等（F9）", [(FD, "            if time.monotonic() > deadline:\n", "            if False:\n")], ["F9_"], KF),
     ("永遠：入出金不改虧損金額", "不管入出金（同 R26，看隨機情境抓不抓得到）", [(R, "            adjusted = _adjusted_baseline(new.baseline, self._store.transfers_since(new.mark))\n", "            adjusted = new.baseline\n")], ["inv_"], TRI),
 ]
 
@@ -213,7 +256,7 @@ def main(argv: list[str]) -> int:
         for row, words, edits, must, files in chosen:
             if WORK.exists():
                 shutil.rmtree(WORK)
-            shutil.copytree(ROOT, WORK, ignore=shutil.ignore_patterns(".git", ".venv", ".breakit", "__pycache__", ".hypothesis",
+            shutil.copytree(ROOT, WORK, ignore=shutil.ignore_patterns(".git", ".venv", ".breakit*", "__pycache__", ".hypothesis",
                                                                       ".pytest_cache", "verification", ".review"))
             for f, o, n in edits:
                 path = WORK / f

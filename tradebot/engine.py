@@ -32,8 +32,9 @@ import psycopg
 from . import db, ledger, order_log
 from .account import Account
 from .exchange import ExchangeClient
+from .market import CLOCK_WRONG
 from .orders import Order, Side
-from .risk import RiskGate
+from .risk import NO_DATA, RiskGate
 from .state import PgStateStore
 from .strategy import moving_average_cross
 
@@ -74,6 +75,7 @@ class Trader:
         connect: Callable[[str | None], psycopg.Connection] = db.connect,
         send_timeout_seconds: float = 10.0,
         takeover_wait_seconds: float = 10.0,
+        market_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.exchange = exchange
         self.strategy = strategy
@@ -83,12 +85,14 @@ class Trader:
         self._url = database_url
         self._connect = connect
         self.store = PgStateStore(None)
-        self.gate = RiskGate(self.store)
         self.conn: psycopg.Connection | None = None
         self.ready = False
         self._ever_started = False
         self.send_timeout_seconds = send_timeout_seconds
         self.takeover_wait_seconds = takeover_wait_seconds
+        self.gate = RiskGate(self.store, market_clock)
+        self._clock_told = False
+        self._market_bad = False  # so entering and leaving "資料不足" is reported once each
         self._hold_until = 0.0  # monotonic time before which nothing is sent (card 17)
         self._inbox: list = []  # fills and transfers taken from the exchange, not yet in the ledger
 
@@ -175,8 +179,9 @@ class Trader:
         results: list[Result] = []
         try:
             self._alive()
-            self._book_keeping(account.prices)
+            self._book_keeping(self.gate.usable_prices(account))  # never value a deposit at an old price
             account = self._ledger_account(account)  # B15: holdings from the ledger, prices from outside
+            self._report_market(orders, account)
             for order in orders:
                 results.append(self._place(order, account))
             self.gate.update(account)  # a stop triggers even on a round with nothing to buy
@@ -223,7 +228,24 @@ class Trader:
         layer = ledger.account_layer(self.conn)
         cash = layer.pop("USDT", Decimal(0))
         held = {f"{asset}USDT": qty for asset, qty in layer.items() if qty != 0}
-        return Account(cash=cash, positions=held, prices=dict(market.prices), now=market.now)
+        return Account(cash=cash, positions=held, prices=dict(market.prices), now=market.now, market=market.market)
+
+    def _report_market(self, orders: list[Order], account: Account) -> None:
+        if account.market is None:
+            return
+        symbols = {o.symbol for o in orders} | set(account.prices) or {"行情"}  # nothing at all yet: "還沒收到價格"
+        problems = [p for s in sorted(symbols) if (p := self.gate.market_problem(s, account)) is not None]
+        if problems and not self._market_bad:
+            self._print([self._quiet_notice("資料不足", f"{problems[0]}；不准買，賣出照常")])
+            self._clock_told = CLOCK_WRONG in problems
+        elif CLOCK_WRONG in problems and not self._clock_told:  # K15: must be said even when already blocked
+            self._print([self._quiet_notice("資料不足", f"{CLOCK_WRONG}；不准買，賣出照常")])
+            self._clock_told = True
+        elif self._market_bad and not problems:
+            self._print([self._quiet_notice("行情恢復", "價格是新的，走勢也補齊了")])
+        else:
+            return
+        self._market_bad = bool(problems)
 
     def _alarm(self) -> bool:
         try:
@@ -258,6 +280,10 @@ class Trader:
         except psycopg.Error:
             self._alive()
             return Result(order, sent=False, reason=NOT_RECORDED)
+        if order.side is Side.BUY and self.gate.market_problem(order.symbol, account) is not None:
+            # writing it down took long enough for the price to go stale; it never left, so there is nothing to look up
+            self._mark_quietly(coid, "CANCELLED", "送出前行情已過期，沒有送出")
+            return Result(order, sent=False, reason=NO_DATA, client_order_id=coid, status="CANCELLED")
         try:
             exchange_id = self._send(order, coid)
         except Exception as e:  # no answer or an error: it may or may not have arrived

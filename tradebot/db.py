@@ -85,12 +85,22 @@ CREATE TABLE IF NOT EXISTS orders (
     symbol            text NOT NULL,
     side              text NOT NULL CHECK (side IN ('buy', 'sell')),
     qty               numeric NOT NULL CHECK (qty > 0 AND qty < 'Infinity'),
-    status            text NOT NULL CHECK (status IN ('NEW', 'SENT', 'PARTIAL', 'FILLED', 'UNKNOWN')),
+    status            text NOT NULL CHECK (status IN ('NEW', 'SENT', 'PARTIAL', 'FILLED', 'UNKNOWN', 'CANCELLED')),
     exchange_order_id text,
     note              text NOT NULL DEFAULT '',
     created_at        timestamptz NOT NULL DEFAULT now(),
     updated_at        timestamptz NOT NULL DEFAULT now()
 );
+
+-- EP04 adds CANCELLED: written down but never sent, because the market data went stale in between
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'orders'::regclass AND conname = 'orders_status_check'
+                   AND pg_get_constraintdef(oid) LIKE '%CANCELLED%') THEN
+        ALTER TABLE orders DROP CONSTRAINT orders_status_check;
+        ALTER TABLE orders ADD CONSTRAINT orders_status_check
+            CHECK (status IN ('NEW', 'SENT', 'PARTIAL', 'FILLED', 'UNKNOWN', 'CANCELLED'));
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS order_events (
     id              bigserial PRIMARY KEY,
@@ -118,6 +128,9 @@ BEGIN
     END IF;
     IF OLD.status = 'FILLED' AND NEW.status <> 'FILLED' THEN
         RAISE EXCEPTION '全部成交的訂單不能再改狀態';
+    END IF;
+    IF OLD.status = 'CANCELLED' AND NEW.status <> 'CANCELLED' THEN
+        RAISE EXCEPTION '沒有送出的訂單不能再改狀態';
     END IF;
     NEW.updated_at := now();
     RETURN NEW;

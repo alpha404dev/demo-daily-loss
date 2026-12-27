@@ -1,6 +1,6 @@
 # demo-daily-loss
 
-A tiny spot-trading skeleton (Binance testnet later, no real money) used to try the `trust-ai-code` skills.
+A tiny spot-trading skeleton used to try the `trust-ai-code` skills. It reads live prices; orders go to a simulated exchange only, no real money.
 
 Flow: strategy → risk gate → order log → exchange. The strategy must never talk to the exchange or the database directly.
 
@@ -23,7 +23,18 @@ the value at 08:00 Taiwan time (00:00 UTC); sells keep working; only a person ca
 - First use and every resume: `uv run python -m tradebot.resume`. It adds a resume instruction to the database;
   the trading program applies it at its next check.
 
+## Market data (EP04)
+
+Rules: `rules/market-data.md`. Live BTC prices come from Binance's public streams (no key). Buys stop when the last
+trade is older than 10 seconds (production) or 30 seconds (testnet), or while price history has a gap; sells keep working;
+it recovers by itself. The host clock must be synchronised (NTP). **Orders still go to a simulated exchange only.**
+
+- Watch it with a deliberate cut of the line: `uv run python tools/demo_market.py` (needs docker and internet).
+- With and without the age check, side by side: `uv run python tools/compare_frozen.py`.
+- What was tested, and what was not: `verification/ep04-report.md`.
+- Known stopgap, to fix before real money: a loss that happens while the line is down across 08:00 counts for neither day.
+
 ## Checks
 
 - Every check: `uv run pytest && uv run lint-imports && uv run python tools/break_it.py`
-  (needs docker running: the tests start their own throwaway `postgres:17` container and never touch the real database).
+  (every break in parallel: `tools/run_breaks.sh OUTDIR`; needs docker running: the tests start their own throwaway `postgres:17` container and never touch the real database).

@@ -12,7 +12,7 @@ import pytest
 
 from tradebot import db
 from tradebot import resume as resume_cmd
-from tradebot.account import Account
+from fakes import Account
 from tradebot.orders import Order, Side
 from tradebot.risk import RiskGate
 from tradebot.state import PgStateStore

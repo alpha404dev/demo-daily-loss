@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
     "psycopg[binary]>=3.3.10",
+    "websockets>=15",
 ]
 
 [dependency-groups]
@@ -25,14 +26,14 @@ include_external_packages = true
 name = "strategy never reaches the exchange (orders go through the risk gate)"
 type = "forbidden"
 source_modules = ["tradebot.strategy"]
-forbidden_modules = ["tradebot.exchange", "tradebot.engine"]
+forbidden_modules = ["tradebot.exchange", "tradebot.engine", "tradebot.feed"]
 
 [[tool.importlinter.contracts]]
 name = "only the engine may use the exchange client"
 type = "forbidden"
 source_modules = ["tradebot.strategy", "tradebot.risk", "tradebot.account", "tradebot.orders", "tradebot.state", "tradebot.resume",
                   "tradebot.db", "tradebot.order_log", "tradebot.import_json", "tradebot.ledger", "tradebot.allocate",
-                  "tradebot.clear_alarm"]
+                  "tradebot.clear_alarm", "tradebot.market", "tradebot.feed"]
 forbidden_modules = ["tradebot.exchange"]
 
 [[tool.importlinter.contracts]]

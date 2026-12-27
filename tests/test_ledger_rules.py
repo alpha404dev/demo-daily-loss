@@ -11,7 +11,7 @@ from tradebot import allocate as allocate_cmd
 from tradebot import clear_alarm as clear_cmd
 from tradebot import db, ledger
 from tradebot import resume as resume_cmd
-from tradebot.account import Account
+from fakes import Account
 from tradebot.engine import Trader
 from tradebot.ledger import Fill, Transfer
 from tradebot.orders import Order, Side
